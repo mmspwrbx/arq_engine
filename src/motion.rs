@@ -20,7 +20,19 @@ pub struct SurfaceField {
     pub dirty: bool,
     pub visible: bool,
 }
+/// Slot zero is the local view. All other slots reuse its meshes and materials.
+pub const MAX_VIEWS: usize = 64;
+pub struct ActorView {
+    pub id: crate::ecs::ViewId,
+    /// Generation-aware source for motion history and transient audio.
+    pub source: crate::ecs::Entity,
+    pub palette: [Mat4; 64],
+    pub fabric: [crate::Vec4; 429],
+    pub props: [Vec<[[f32; 4]; 4]>; 5],
+    pub sounds: Vec<(String, f32, f32, f32)>,
+}
 pub struct Frame {
+    pub views: Vec<ActorView>,
     pub surface: SurfaceField,
     pub palette: [Mat4; 64],
     /// Optional per-actor batches. Each instance uses the renderer's four vec4 attributes.
@@ -50,6 +62,7 @@ pub struct Frame {
 impl Default for Frame {
     fn default() -> Self {
         Self {
+            views: Vec::new(),
             surface: Default::default(),
             palette: [Mat4::IDENTITY; 64],
             props: Default::default(),
@@ -77,6 +90,7 @@ impl Default for Frame {
     }
 }
 pub trait Actor {
+    fn debug_command(&mut self, _command: crate::ecs::DebugCommand) {}
     fn ecs_diagnostics(&mut self) -> Option<crate::ecs::Diagnostics> {
         None
     }

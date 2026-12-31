@@ -1,6 +1,6 @@
 //! Environmental mixer. PCM is interleaved stereo, 24 kHz signed 16-bit.
 #[path = "bank.rs"]
-mod bank;
+pub(super) mod bank;
 use std::{
     path::Path,
     sync::mpsc::{self, TryRecvError},
@@ -104,7 +104,7 @@ impl Mixer {
         self.bank.mix(out, state.bus[0], state.bus[1], state.bus[2]);
     }
 }
-type Packet = (State, Vec<(String, f32, f32, f32)>);
+type Packet = (State, Vec<(String, f32, f32, f32)>, bank::Sources);
 pub struct Player {
     send: Option<mpsc::SyncSender<Packet>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -126,9 +126,14 @@ impl Player {
             worker: Some(worker),
         })
     }
-    pub fn update(&self, s: State, events: &[(String, f32, f32, f32)]) {
+    pub fn update(
+        &self,
+        s: State,
+        events: &[(String, f32, f32, f32)],
+        views: &[crate::motion::ActorView],
+    ) {
         if let Some(tx) = &self.send {
-            let _ = tx.try_send((s, events.to_vec()));
+            let _ = tx.try_send((s, events.to_vec(), bank::sources(views)));
         }
     }
 }
@@ -212,9 +217,10 @@ unsafe fn play(m: &mut Mixer, rx: mpsc::Receiver<Packet>) {
     'play: while n == 4 {
         loop {
             match rx.try_recv() {
-                Ok((s, events)) => {
+                Ok((s, events, sources)) => {
                     state = s;
                     m.bank.enqueue(&events);
+                    m.bank.actors(&sources);
                 }
                 Err(TryRecvError::Disconnected) => break 'play,
                 Err(TryRecvError::Empty) => break,

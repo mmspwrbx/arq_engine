@@ -141,6 +141,8 @@ pub struct Debug {
     pub detached: Option<(Vec3, Vec3)>,
     pub relocate: bool,
     site_page: usize,
+    pub ecs_command: Option<crate::ecs::DebugCommand>,
+    ecs_row: usize,
     pub ecs: Option<crate::ecs::Diagnostics>,
     pub status: String,
     pub compass: bool,
@@ -199,6 +201,8 @@ impl Debug {
             detached: None,
             relocate: false,
             site_page: 0,
+            ecs_command: None,
+            ecs_row: 0,
             ecs: None,
             status: String::new(),
             compass: false,
@@ -660,59 +664,139 @@ impl Debug {
                 }
                 match self.tab {
                     6 => {
-                        label(c, 163., "ECS   /   ПЛАНИРОВЩИК");
+                        use crate::ecs::DebugCommand::*;
                         if let Some(stats) = &self.ecs {
-                            let mode = if stats.workers == 0 {
-                                "Последовательный".to_owned()
-                            } else {
-                                format!("Параллельный  ·  {} потока", stats.workers)
-                            };
-                            info(c, 195., &mode);
-                            info(
+                            label(
                                 c,
-                                233.,
-                                &format!("Активно   {} из {}", stats.active, stats.entities),
-                            );
-                            info(
-                                c,
-                                264.,
-                                &format!("Типов компонентов   {}", stats.component_types),
-                            );
-                            info(
-                                c,
-                                295.,
-                                &format!("Архетипов с объектами   {}", stats.archetypes),
-                            );
-                            info(
-                                c,
-                                326.,
+                                160.,
                                 &format!(
-                                    "Создано   {}     Удалено   {}",
-                                    stats.created, stats.removed
+                                    "ECS   /   {}    {:.1} мкс",
+                                    if stats.workers == 0 {
+                                        "Serial"
+                                    } else {
+                                        "Parallel"
+                                    },
+                                    stats.schedule_us
                                 ),
                             );
-                            label(c, 378., "ПОСЛЕДНИЙ ВЫЗОВ   /   МКС");
+                            info(
+                                c,
+                                185.,
+                                &format!(
+                                    "Активно {}    Спят {}    Всего {}",
+                                    stats.active,
+                                    stats.entities as usize - stats.active,
+                                    stats.entities
+                                ),
+                            );
+                            info(
+                                c,
+                                207.,
+                                &format!(
+                                    "Создано {}   Удалено {}   Отказы {}",
+                                    stats.created, stats.removed, stats.rejected
+                                ),
+                            );
+                            info(
+                                c,
+                                229.,
+                                &format!(
+                                    "Типы {}   Архетипы {}   Потоки {}",
+                                    stats.component_types, stats.archetypes, stats.workers
+                                ),
+                            );
                             for (i, (name, time)) in stats.systems.iter().take(6).enumerate() {
-                                let y = 411. + 30. * i as f32;
-                                c.fit(x, y, span * 0.68, 14., name, TEXT);
-                                c.fit(
-                                    x + span * 0.72,
-                                    y,
-                                    span * 0.28,
-                                    14.,
-                                    &format!("{time:.1}"),
-                                    TEXT,
+                                info(
+                                    c,
+                                    254. + i as f32 * 20.,
+                                    &format!("{name}    {time:.1} мкс"),
                                 );
                             }
-                            c.rect([x, 591., span, 1.], fade(GOLD, 0.34));
+                            let n = stats.actors.len();
+                            self.ecs_row = self.ecs_row.min(n.saturating_sub(1));
+                            if w.action(c, 31, x, 393., 32., 18., "<", false) {
+                                self.ecs_row = self.ecs_row.saturating_sub(1);
+                            }
+                            if w.action(c, 32, x + span - 24., 393., 24., 18., ">", false)
+                                && self.ecs_row + 1 < n
+                            {
+                                self.ecs_row += 1;
+                            }
                             c.fit(
-                                x,
-                                616.,
-                                span,
-                                -17.,
-                                &format!("Schedule    {:.1} мкс", stats.schedule_us),
+                                x + 40.,
+                                393.,
+                                span - 80.,
+                                14.,
+                                &format!("Актёр   {} / {}", (self.ecs_row + 1).min(n), n),
                                 GOLD,
                             );
+                            for (i, r) in stats.actors.iter().skip(self.ecs_row).take(4).enumerate()
+                            {
+                                let p = r.position;
+                                c.fit(
+                                    x,
+                                    427. + 21. * i as f32,
+                                    span,
+                                    13.,
+                                    &format!(
+                                        "#{}  {}  {:.1}  {:.1}  {:.1}",
+                                        r.id.0, r.state, p.x, p.y, p.z
+                                    ),
+                                    if i == 0 { GOLD } else { TEXT },
+                                );
+                            }
+                            if let Some(r) = stats.actors.get(self.ecs_row) {
+                                for (i, group) in r.components.chunks(4).enumerate() {
+                                    info(c, 519. + 19. * i as f32, &group.join("  "));
+                                }
+                                if !r.local {
+                                    if w.action(
+                                        c,
+                                        33,
+                                        x,
+                                        595.,
+                                        span * 0.49,
+                                        15.,
+                                        if r.active {
+                                            "Отключить"
+                                        } else {
+                                            "Включить"
+                                        },
+                                        false,
+                                    ) {
+                                        self.ecs_command = Some(Toggle(r.id));
+                                    }
+                                    if w.action(
+                                        c,
+                                        34,
+                                        x + span * 0.54,
+                                        595.,
+                                        span * 0.46,
+                                        15.,
+                                        "Удалить",
+                                        false,
+                                    ) {
+                                        self.ecs_command = Some(Remove(r.id));
+                                    }
+                                }
+                            }
+                            if w.action(c, 35, x, 640., span * 0.49, 15., "+ Актёр", true) {
+                                self.ecs_command = Some(Spawn);
+                                self.ecs_row = n;
+                            }
+                            if w.action(
+                                c,
+                                36,
+                                x + span * 0.54,
+                                640.,
+                                span * 0.46,
+                                15.,
+                                "Очистить",
+                                false,
+                            ) {
+                                self.ecs_command = Some(Clear);
+                                self.ecs_row = 0;
+                            }
                         } else {
                             info(c, 198., "ECS отключена или нет актора");
                         }

@@ -1309,18 +1309,23 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let nm = r.u();
     let mats = g.buffer(2048 * nm as u64, B::UNIFORM_BUFFER, true);
     let mp = g.map(mats);
+    let slots = if has_actor {
+        crate::motion::MAX_VIEWS as u32
+    } else {
+        1
+    };
     let dp = d
         .create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo::default()
-                .max_sets(nm + 1)
+                .max_sets(nm + slots)
                 .pool_sizes(&[
                     vk::DescriptorPoolSize {
                         ty: ub,
-                        descriptor_count: (nm + 1) * 2,
+                        descriptor_count: (nm + slots) * 2,
                     },
                     vk::DescriptorPoolSize {
                         ty: combined,
-                        descriptor_count: (nm + 1) * 14,
+                        descriptor_count: (nm + slots) * 14,
                     },
                 ]),
             None,
@@ -1330,7 +1335,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
         .allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(dp)
-                .set_layouts(&vec![sl; nm as usize + 1]),
+                .set_layouts(&vec![sl; (nm + slots) as usize]),
         )
         .unwrap();
     let pipe_start = Instant::now();
@@ -1519,7 +1524,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             p,
             &mut off,
             layout,
-            sets[nm as usize],
+            &sets[nm as usize..],
             camera,
             shadow,
             &samplers,
@@ -2128,8 +2133,20 @@ pub unsafe fn run<G: Project>(config: Launch) {
             }
             // F5 takes focus before the actor update below. Keep the last gameplay
             // measurement when browsing tabs instead of profiling zero-dt poses.
-            if ui.panel && !panel_was_open {
-                ui.ecs = playable.as_mut().and_then(|actor| actor.ecs_diagnostics());
+            if let Some(cmd) = ui.ecs_command.take() {
+                if let Some(actor) = playable.as_mut() {
+                    actor.debug_command(cmd);
+                }
+            }
+            if ui.inspecting_ecs() || ui.panel && !panel_was_open {
+                let mut current = playable.as_mut().and_then(|actor| actor.ecs_diagnostics());
+                if panel_was_open && manual {
+                    if let (Some(last), Some(now)) = (&mut ui.ecs, &mut current) {
+                        now.schedule_us = last.schedule_us;
+                        now.systems = std::mem::take(&mut last.systems);
+                    }
+                }
+                ui.ecs = current;
             }
         }
         sky_state.aa = settings[6] != 0;
@@ -2374,6 +2391,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 if in_title && actor_frame.active {
                     ctrl.title_camera(dt, actor_frame.feet, &mut pos, &mut ang);
                 }
+                for view in &mut actor_frame.views {
+                    view.sounds.clear();
+                }
                 actor_frame.sounds.clear();
                 actor_frame.velocity = Vec3::ZERO;
                 platform::wheel();
@@ -2410,6 +2430,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 }
             } else {
                 actor_frame.active = false;
+                actor_frame.views.clear();
             }
             for (i, name) in names.iter().enumerate() {
                 if name == "water" {
@@ -2633,7 +2654,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     settings[22] as f32 * 0.01,
                 ];
             }
-            player.update(state, &actor_frame.sounds);
+            player.update(state, &actor_frame.sounds, &actor_frame.views);
         }
         if frame >= 0 {
             if let Some((mixer, writer)) = &mut soundtrack {
@@ -2643,6 +2664,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 if scripted {
                     state.bus = [0.85, 0.4, 0.65];
                     mixer.bank.enqueue(&actor_frame.sounds);
+                    mixer
+                        .bank
+                        .actors(&weather_audio::bank::sources(&actor_frame.views));
                 }
                 mixer.render(state, &mut pcm);
                 writer
@@ -2877,6 +2901,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             2
         };
         if actor_frame.active {
+            dc += actor_frame.views.len() as i32 * 7;
             dc += skin.as_ref().map_or(0, |s| s.extra_draws() as i32);
         }
         let mut prim = 2u64;

@@ -1,9 +1,12 @@
 //! Standalone CPU simulation. Clients supply the clock and the extraction boundary.
 use crate::{Quat, Vec3};
+#[path = "lifecycle.rs"]
+mod lifecycle;
 pub use bevy_ecs;
 pub use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::ExecutorKind;
 use bevy_tasks::{ComputeTaskPool, TaskPoolBuilder};
+pub use lifecycle::*;
 use std::{collections::HashMap, time::Instant};
 
 #[derive(Component, Clone, Copy, Default, PartialEq, Debug)]
@@ -34,6 +37,7 @@ struct Registry {
     ids: HashMap<StableId, Entity>,
     created: u64,
     removed: u64,
+    rejected: u64,
 }
 
 /// Fixed is the controller's existing tick loop. Physics, pose and contacts
@@ -62,6 +66,8 @@ pub struct Diagnostics {
     pub removed: u64,
     pub workers: usize,
     pub schedule_us: f64,
+    pub actors: Vec<ActorInfo>,
+    pub rejected: u64,
     pub systems: Vec<(&'static str, f64)>,
 }
 
@@ -130,8 +136,12 @@ impl Simulation {
     pub fn resolve(&self, key: StableId) -> Option<Entity> {
         self.world.resource::<Registry>().ids.get(&key).copied()
     }
+    pub fn elapsed_us(&self) -> f64 {
+        self.last_us
+    }
     pub fn run(&mut self) {
         let t = Instant::now();
+        self.world.flush();
         self.schedule.run(&mut self.world);
         self.last_us = t.elapsed().as_secs_f64() * 1e6;
         self.world.clear_trackers();
@@ -154,6 +164,8 @@ impl Simulation {
             archetypes,
             workers: self.workers,
             schedule_us: self.last_us,
+            actors: Vec::new(),
+            rejected: reg.rejected,
             systems: Vec::new(),
         }
     }

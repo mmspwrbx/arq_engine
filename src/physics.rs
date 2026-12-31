@@ -98,10 +98,9 @@ fn tile<G: Biome>(w: &World<G>, (x, z): Key, shape: fn(&Item) -> Option<Obstacle
     Tile { grid, obs, ledges }
 }
 pub struct Neighborhood {
-    tiles: HashMap<Key, Tile>,
+    tiles: HashMap<Key, std::sync::Arc<Tile>>,
     pending: HashSet<Key>,
-    request: mpsc::SyncSender<Key>,
-    receive: mpsc::Receiver<(Key, Tile)>,
+    worker: Option<(mpsc::SyncSender<Key>, mpsc::Receiver<(Key, Tile)>)>,
 }
 impl Neighborhood {
     pub fn new<G: Biome>(seed: i32, shape: fn(&Item) -> Option<Obstacle>) -> Self {
@@ -118,15 +117,42 @@ impl Neighborhood {
         Self {
             tiles: HashMap::new(),
             pending: HashSet::new(),
-            request,
-            receive,
+            worker: Some((request, receive)),
         }
     }
+    /// An independent body can borrow the resident immutable tiles without a worker.
+    pub fn snapshot() -> Self {
+        Self {
+            tiles: HashMap::new(),
+            pending: HashSet::new(),
+            worker: None,
+        }
+    }
+    pub fn share_from(&mut self, source: Option<&Self>) {
+        assert!(self.worker.is_none());
+        if let Some(source) = source {
+            self.tiles.clone_from(&source.tiles)
+        } else {
+            self.tiles.clear()
+        }
+    }
+    /// Keep a full square of support around a body near a streaming edge.
+    pub fn covers(&self, p: Vec3, radius: f32) -> bool {
+        let (x, z) = key(p - Vec3::splat(radius));
+        let (end_x, end_z) = key(p + Vec3::splat(radius));
+        (x..=end_x).all(|i| (z..=end_z).all(|j| self.resident(i, j)))
+    }
+    pub fn resident(&self, x: i32, z: i32) -> bool {
+        self.tiles.contains_key(&(x, z))
+    }
     pub fn update(&mut self, p: Vec3) -> bool {
+        let Some((request, receive)) = &self.worker else {
+            return self.tiles.contains_key(&key(p));
+        };
         let (x, z) = key(p);
-        while let Ok((k, tile)) = self.receive.try_recv() {
+        while let Ok((k, tile)) = receive.try_recv() {
             self.pending.remove(&k);
-            self.tiles.insert(k, tile);
+            self.tiles.insert(k, tile.into());
         }
         self.tiles
             .retain(|&(i, j), _| (i - x).abs() <= 1 && (j - z).abs() <= 1);
@@ -135,7 +161,7 @@ impl Neighborhood {
             for i in -1..=1 {
                 let k = (x + i, z + j);
                 if !self.tiles.contains_key(&k) {
-                    if !self.pending.contains(&k) && self.request.try_send(k).is_ok() {
+                    if !self.pending.contains(&k) && request.try_send(k).is_ok() {
                         self.pending.insert(k);
                     }
                     let a = (k.0 * 32) as f32;
@@ -285,10 +311,9 @@ mod tests {
             }],
         };
         let scene = Neighborhood {
-            tiles: HashMap::from([((0, 0), tile)]),
+            tiles: HashMap::from([((0, 0), tile.into())]),
             pending: HashSet::new(),
-            request,
-            receive,
+            worker: Some((request, receive)),
         };
         let start = Vec3::new(1., 1., 2.);
         for d in [3., 3.51, 5.9, 8.2, 12.76] {

@@ -6,7 +6,13 @@ use std::{
 struct Sound {
     samples: Vec<[i16; 2]>,
 }
+type Owner = crate::ecs::Entity;
+pub(crate) type Sources = Vec<(Owner, Vec<(String, f32, f32, f32)>)>;
+pub(crate) fn sources(views: &[crate::motion::ActorView]) -> Sources {
+    views.iter().map(|v| (v.source, v.sounds.clone())).collect()
+}
 struct Voice {
+    owner: Option<Owner>,
     key: String,
     frame: f64,
     rate: f64,
@@ -16,7 +22,7 @@ struct Voice {
 pub(crate) struct Bank {
     data: HashMap<String, Sound>,
     counts: HashMap<String, usize>,
-    next: HashMap<String, usize>,
+    next: HashMap<(Option<Owner>, String), usize>,
     voices: Vec<Voice>,
     loops: Vec<(String, [f32; 2], [f32; 2])>,
     position: usize,
@@ -92,10 +98,24 @@ impl Bank {
                 .count()
     }
     pub fn enqueue(&mut self, events: &[(String, f32, f32, f32)]) {
+        self.play(None, events)
+    }
+    pub fn actors(&mut self, sources: &Sources) {
+        self.next
+            .retain(|(owner, _), _| owner.is_none_or(|id| sources.iter().any(|(i, _)| *i == id)));
+        self.voices.retain(|v| {
+            v.owner
+                .is_none_or(|id| sources.iter().any(|(i, _)| *i == id))
+        });
+        for (id, events) in sources {
+            self.play(Some(*id), events);
+        }
+    }
+    fn play(&mut self, owner: Option<Owner>, events: &[(String, f32, f32, f32)]) {
         for (name, g, pan, pitch) in events {
             let volume = [g * (1. - pan).min(1.), g * (1. + pan).min(1.)];
             if let Some(key) = name.strip_prefix('@') {
-                if !self.data.contains_key(key) {
+                if owner.is_some() || !self.data.contains_key(key) {
                     continue;
                 }
                 if let Some(v) = self.loops.iter_mut().find(|x| x.0 == key) {
@@ -107,12 +127,21 @@ impl Bank {
             }
             let mut key = name.clone();
             if let Some(n) = self.counts.get(name) {
-                let idx = self.next.entry(name.clone()).or_default();
+                let idx = self.next.entry((owner, name.clone())).or_default();
                 key = format!("{}{}", name, *idx % *n);
                 *idx += 1;
             }
-            if self.data.contains_key(&key) && self.voices.len() < 24 {
+            if !self.data.contains_key(&key) {
+                continue;
+            }
+            if self.voices.len() == 24 && owner.is_none() {
+                if let Some(i) = self.voices.iter().position(|v| v.owner.is_some()) {
+                    self.voices.remove(i);
+                }
+            }
+            if self.voices.len() < 24 {
                 self.voices.push(Voice {
+                    owner,
                     key,
                     frame: 0.,
                     rate: pitch.clamp(0.25, 4.) as f64,
@@ -153,4 +182,31 @@ impl Bank {
             v.frame < data.len() as f64
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn retiring_an_actor_releases_only_its_voices_and_step_sequence() {
+    let mut world = crate::ecs::World::new();
+    let actor = world.spawn_empty().id();
+    let mut bank = Bank::default();
+    for i in 0..2 {
+        bank.data.insert(
+            format!("step{i}"),
+            Sound {
+                samples: vec![[1, 1]],
+            },
+        );
+    }
+    bank.counts.insert("step".into(), 2);
+    let steps = vec![("step".into(), 1., 0., 1.)];
+    bank.enqueue(&steps);
+    bank.actors(&vec![(actor, steps.clone())]);
+    assert_eq!(bank.voices[1].key, "step0");
+    bank.actors(&vec![]);
+    bank.enqueue(&steps);
+    assert_eq!(bank.next.len(), 1);
+    assert_eq!(bank.voices.len(), 2);
+    assert!(bank.voices.iter().all(|v| v.owner.is_none()));
+    assert_eq!(bank.voices[1].key, "step1");
 }
