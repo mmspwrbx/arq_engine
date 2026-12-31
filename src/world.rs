@@ -344,6 +344,17 @@ impl Watershed {
         pond: -180.,
     };
 }
+/// Optional, shadowless detail on the 8 m terrain grid. The model must have
+/// its own vertex range. Its roots are local to [0,8)², with y = 0.
+#[derive(Clone, Copy)]
+pub struct CellDetail {
+    pub model: usize,
+    /// Horizontal fade limits in metres, before allowing for the cell diagonal.
+    pub range: (f32, f32),
+    /// Samples (origin, +X, +Z, +XZ). Non-positive density skips the cell.
+    pub density: fn([Vec4; 4]) -> f32,
+}
+
 /// The game supplies deterministic rules. Each worker owns a separate World and cache.
 pub trait Biome: Sized + 'static {
     const NOISE: [f32; 4];
@@ -358,6 +369,7 @@ pub trait Biome: Sized + 'static {
         rng.i(4) as usize
     }
     const RIVERBED: bool = false;
+    const CELL_DETAIL: Option<CellDetail> = None;
     /// Optional terrain lip template at slot 69, shared with climbing contacts.
     const LEDGES: bool = false;
     /// Optional rigid terrain templates (67, 68), each contained in one near tile.

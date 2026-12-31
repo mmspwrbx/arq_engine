@@ -1721,6 +1721,12 @@ pub unsafe fn run<G: Project>(config: Launch) {
     d.destroy_buffer(st.b, None);
     d.free_memory(st.mem, None);
     let library = std::mem::take(&mut draws);
+    let cell_detail = G::CELL_DETAIL.map(|spec| {
+        let model = library
+            .get(spec.model)
+            .expect("missing cell detail template");
+        (model.v, spec.range)
+    });
     // Numeric material rank avoids thousands of string comparisons while streaming.
     let rank: Vec<u8> = names
         .iter()
@@ -2897,6 +2903,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 };
                 if indirect {
                     let (center, radius) = limits[&b.v];
+                    let cell = cell_detail.filter(|(vertex, _)| *vertex == b.v);
                     let (end, start, margin): (f32, f32, f32) = match name {
                         "canopy" => (105., 0., 2.),
                         "masses" if G::PROXY_RANGE.is_some() && !args_no_band => {
@@ -2909,7 +2916,15 @@ pub unsafe fn run<G: Project>(config: Launch) {
                         "shadow_tree" => (1e6, 0., 2.),
                         "wood" => (1e6, 0., 3.),
                         "finegrass" | "lawn" | "fargrass" => (ranges[b.m] + radius + 0.3, 0., 2.4),
-                        _ => (1e6, 0., -1.),
+                        _ => {
+                            if let Some((_, (min, max))) = cell {
+                                // GPU distance is measured from the corner, not the cell centre.
+                                let pad = 8. * std::f32::consts::SQRT_2;
+                                (max + pad, (min - pad).max(0.), 3.)
+                            } else {
+                                (1e6, 0., -1.)
+                            }
+                        }
                     };
                     assert!(index < maxjobs && packed + b.n <= (stream::TOTAL + 500000) as u32);
                     *jobptr.add(index) = [
@@ -2945,7 +2960,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                         end.to_bits(),
                         start.to_bits(),
                         margin.to_bits(),
-                        if matches!(name, "finegrass" | "lawn" | "fargrass") {
+                        if cell.is_some() || matches!(name, "finegrass" | "lawn" | "fargrass") {
                             1f32.to_bits()
                         } else {
                             0

@@ -57,6 +57,7 @@ impl Key {
 }
 struct Part {
     model: usize,
+    end: f32,
     start: u32,
     n: u32,
     center: Vec3,
@@ -540,25 +541,63 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     }
     let mut poses = vec![];
     let mut parts = vec![];
+    let half = step * 16.;
+    let center = base + Vec3::new(half, (lo + hi) * 0.5, half);
+    let extent = Vec3::new(
+        half + 10.,
+        (hi - lo) * 0.5 + if near { 38. } else { 65. },
+        half + 10.,
+    );
     for (m, group) in groups.into_iter().enumerate() {
         if group.is_empty() {
             continue;
         }
-        let half = step * 16.;
-        let center = base + Vec3::new(half, (lo + hi) * 0.5, half);
-        let extent = Vec3::new(
-            half + 10.,
-            (hi - lo) * 0.5 + if near { 38. } else { 65. },
-            half + 10.,
-        );
         parts.push(Part {
             model: m,
+            end: 0.,
             start: poses.len() as u32,
             n: group.len() as u32,
             center,
             extent,
         });
         poses.extend(group);
+    }
+    // The 8 m ring overlaps near pages. Only this ring owns these cells.
+    // Append after normal placement, without consuming any random numbers.
+    if let Some(detail) = Bm::CELL_DETAIL.filter(|_| band == 1) {
+        let start = poses.len();
+        'cells: for j in 0..32 {
+            for i in 0..32 {
+                if poses.len() >= CAP[1] {
+                    break 'cells;
+                }
+                let k = i + j * 33;
+                let corners = [grid[k], grid[k + 1], grid[k + 33], grid[k + 34]];
+                let density = (detail.density)(corners);
+                if density <= 0. {
+                    continue;
+                }
+                let [a, b, c, d] = corners.map(|v| v.x);
+                let root = base + Vec3::new(i as f32 * step, a, j as f32 * step);
+                // The affine basis fits triangle ABC. The vertex shader adds
+                // the fourth corner correction across the B-C diagonal.
+                let delta = d + a - b - c;
+                let mut v = pose(root, Vec3::ONE, 0., [delta, density, 0., delta.abs()]);
+                v[4] = (b - a) / step;
+                v[6] = (c - a) / step;
+                poses.push(v);
+            }
+        }
+        if poses.len() > start {
+            parts.push(Part {
+                model: detail.model,
+                end: detail.range.1 + half * std::f32::consts::SQRT_2,
+                start: start as u32,
+                n: (poses.len() - start) as u32,
+                center,
+                extent,
+            });
+        }
     }
     Chunk {
         key,
@@ -851,7 +890,7 @@ impl Stream {
                     33..=40 | 63 | 65 | 66 => 78.,
                     64 => 94.,
                     69 => 56.,
-                    _ => 0.,
+                    _ => part.end,
                 };
                 batches.push(draw)
             }
@@ -977,6 +1016,51 @@ mod tests {
             Vec3::new(0.35, 0.23, 0.71)
         }
     }
+    #[test]
+    fn surface_cells_follow_both_triangles_and_have_one_owner() {
+        struct Detail;
+        impl Biome for Detail {
+            const NOISE: [f32; 4] = Plain::NOISE;
+            const CELL_DETAIL: Option<world::CellDetail> = Some(world::CellDetail {
+                model: 71,
+                range: (25., 180.),
+                density: |_| 0.75,
+            });
+            fn new(_: i32) -> Self {
+                Self
+            }
+            fn climate(_: &World<Self>, _: f32, _: f32) -> Vec3 {
+                Vec3::ZERO
+            }
+        }
+        let w = World::<Detail>::new(42);
+        let mut roots = HashSet::new();
+        for x in [-256, 0] {
+            let key = Key(1, x, -256);
+            let tile = build(&w, key);
+            let part = tile.parts.last().unwrap();
+            assert_eq!((part.model, part.n), (71, 1024));
+            assert!(tile.poses.len() <= CAP[1]);
+            assert_eq!(tile.poses, build(&w, key).poses);
+            for v in &tile.poses[part.start as usize..] {
+                assert!(roots.insert((v[3] as i32, v[11] as i32)));
+                assert_eq!(v[13], 0.75);
+                let root = Vec2::new(v[3] - x as f32, v[11] + 256.);
+                for (u, z) in [(0., 0.), (2., 3.), (6., 6.), (7.5, 7.5)] {
+                    let p = (root + Vec2::new(u, z)) / 8.;
+                    let h = v[7] + u * v[4] + z * v[6] + v[12] * ((u + z) / 8. - 1.).max(0.);
+                    assert!((h - coarse(&tile.grid, p, 1)).abs() < 0.0001);
+                }
+            }
+        }
+        for band in [0, 2, 3] {
+            assert!(!build(&w, Key(band, 0, 0))
+                .parts
+                .iter()
+                .any(|p| p.model == 71));
+        }
+    }
+
     #[test]
     fn riverbed_is_stable_and_anchored() {
         struct Pool<const CM: i32>;
