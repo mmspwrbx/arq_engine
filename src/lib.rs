@@ -1,4 +1,5 @@
 //! ARQ procedural renderer for Windows x64 and Vulkan 1.3.
+pub mod ecs;
 pub mod lighting;
 pub mod breeze;
 pub mod climate;

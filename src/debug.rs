@@ -141,6 +141,7 @@ pub struct Debug {
     pub detached: Option<(Vec3, Vec3)>,
     pub relocate: bool,
     site_page: usize,
+    pub ecs: Option<crate::ecs::Diagnostics>,
     pub status: String,
     pub compass: bool,
     pub heading: f32,
@@ -198,6 +199,7 @@ impl Debug {
             detached: None,
             relocate: false,
             site_page: 0,
+            ecs: None,
             status: String::new(),
             compass: false,
             heading: 0.,
@@ -217,7 +219,9 @@ impl Debug {
             visible: has("hud"),
             markers: vec![],
             slide: if has("debug") { 1. } else { 0. },
-            tab: if has("light_panel") {
+            tab: if has("ecs_panel") {
+                6
+            } else if has("light_panel") {
                 5
             } else if has("seasons") {
                 4
@@ -245,6 +249,9 @@ impl Debug {
         self.cpu = cpu as f32;
         self.gpu = gpu as f32;
         self.dc = dc;
+    }
+    pub fn inspecting_ecs(&self) -> bool {
+        self.panel && self.tab == 6
     }
     pub fn flying(&self) -> bool {
         self.menu.page == Page::Play && !self.panel && !self.transition
@@ -426,11 +433,12 @@ impl Debug {
             match f {
                 18 | 84 | 235 => w.keys.push(116),
                 70 => w.keys.push(27),
-                29 | 43 | 95 | 104 | 107 | 110 | 125 | 252 | 255 | 263 => {
+                25 | 27 | 29 | 43 | 91 | 95 | 104 | 107 | 110 | 125 | 252 | 255 | 263 => {
                     let (x, y) = match f {
-                        29 => (1092., 108.),
+                        29 => (1190., 108.),
                         43 => (1018., 553.),
-                        95 => (1004., 108.),
+                        25 | 91 | 95 => (996., 108.),
+                        27 => (1244., 108.),
                         125 => (1010., 486.),
                         252 | 255 => (1150., 445.),
                         263 => (1160., 526.),
@@ -440,8 +448,14 @@ impl Debug {
                     w.y = y;
                     w.click = true;
                 }
+                26 => assert_eq!(self.tab, 6),
+                28 => assert_eq!(self.tab, 0),
+                31 => w.keys.push(39),
+                33 => assert_eq!(self.tab, 3),
+                35 => w.keys.push(37),
                 48 => assert!(self.detached.is_some() && !self.panel),
                 71 => assert!(self.detached.is_none() && self.menu.page == Page::Play),
+                98 => assert_eq!(self.tab, 0),
                 112 => assert!(self.panel && self.site_page == 3),
                 126 => assert!(self.site == 18 && !self.panel),
                 264 => assert!(self.site == 9 && !self.panel),
@@ -458,7 +472,7 @@ impl Debug {
                 65 => Some((902., 455.)),
                 82 => Some((960., 640.)), // Apply (16:9 settings layout)
                 101 => Some((150., 367.)),
-                139 => Some((1185., 109.)),
+                133 | 136 | 139 => Some((996., 108.)),
                 144 => Some((1198., 260.)),
                 158 => Some((1198., 363.)),
                 _ => None,
@@ -613,28 +627,8 @@ impl Debug {
                     self.panel = false
                 }
                 c.rect([x, 82., span, 1.], fade(GOLD, 0.34));
-                for (i, t) in ["Мир", "Среда", "Камера", "Графика", "Сезоны", "Свет"]
-                    .iter()
-                    .enumerate()
-                {
-                    let left = [0., 0.11, 0.27, 0.45, 0.66, 0.85, 1.];
-                    let start = x + span * left[i];
-                    if w.action(
-                        c,
-                        i + 2,
-                        start,
-                        108.,
-                        span * (left[i + 1] - left[i]) - 5.,
-                        -14.,
-                        t,
-                        self.tab == i,
-                    ) {
-                        self.tab = i;
-                        self.message.clear()
-                    }
-                    if self.tab == i {
-                        c.diamond(start + 8., 130., 6., GOLD)
-                    }
+                if w.tool_tabs(c, x, span, &mut self.tab) {
+                    self.message.clear();
                 }
                 let label = |c: &mut Canvas, y, t: &str| c.fit(x, y, span, 12., t, GOLD);
                 let info = |c: &mut Canvas, y, t: &str| c.fit(x, y, span, 13.5, t, MUTED);
@@ -665,6 +659,64 @@ impl Debug {
                     }};
                 }
                 match self.tab {
+                    6 => {
+                        label(c, 163., "ECS   /   ПЛАНИРОВЩИК");
+                        if let Some(stats) = &self.ecs {
+                            let mode = if stats.workers == 0 {
+                                "Последовательный".to_owned()
+                            } else {
+                                format!("Параллельный  ·  {} потока", stats.workers)
+                            };
+                            info(c, 195., &mode);
+                            info(
+                                c,
+                                233.,
+                                &format!("Активно   {} из {}", stats.active, stats.entities),
+                            );
+                            info(
+                                c,
+                                264.,
+                                &format!("Типов компонентов   {}", stats.component_types),
+                            );
+                            info(
+                                c,
+                                295.,
+                                &format!("Архетипов с объектами   {}", stats.archetypes),
+                            );
+                            info(
+                                c,
+                                326.,
+                                &format!(
+                                    "Создано   {}     Удалено   {}",
+                                    stats.created, stats.removed
+                                ),
+                            );
+                            label(c, 378., "ПОСЛЕДНИЙ ВЫЗОВ   /   МКС");
+                            for (i, (name, time)) in stats.systems.iter().take(6).enumerate() {
+                                let y = 411. + 30. * i as f32;
+                                c.fit(x, y, span * 0.68, 14., name, TEXT);
+                                c.fit(
+                                    x + span * 0.72,
+                                    y,
+                                    span * 0.28,
+                                    14.,
+                                    &format!("{time:.1}"),
+                                    TEXT,
+                                );
+                            }
+                            c.rect([x, 591., span, 1.], fade(GOLD, 0.34));
+                            c.fit(
+                                x,
+                                616.,
+                                span,
+                                -17.,
+                                &format!("Schedule    {:.1} мкс", stats.schedule_us),
+                                GOLD,
+                            );
+                        } else {
+                            info(c, 198., "ECS отключена или нет актора");
+                        }
+                    }
                     5 => {
                         let style = &mut self.lighting;
                         field!(

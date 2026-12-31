@@ -77,6 +77,9 @@ impl Default for Frame {
     }
 }
 pub trait Actor {
+    fn ecs_diagnostics(&mut self) -> Option<crate::ecs::Diagnostics> {
+        None
+    }
     /// Prepare a stationary pose and camera once on entry to the title menu.
     /// The first call precedes streaming, so a client can resume at a saved site.
     fn title_view(&mut self, _sky: &mut Sky, _pos: &mut Vec3, _angles: &mut Vec3, out: &mut Frame) {

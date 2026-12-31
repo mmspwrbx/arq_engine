@@ -137,6 +137,67 @@ impl Widgets {
             ((self.focus == id) as u8 as f32 - self.hot.0[id]) * (1. - (-self.dt * 22.).exp());
         self.popup == 0 && ((hover && self.click) || (self.focus == id && self.tap(13)))
     }
+    pub fn tool_tabs(&mut self, c: &mut Canvas, x: f32, span: f32, active: &mut usize) -> bool {
+        const NAMES: [&str; 7] = ["Мир", "Среда", "Камера", "Графика", "Сезоны", "Свет", "ECS"];
+        const FONT: f32 = -16.;
+        const ARROW: f32 = 24.;
+        const GAP: f32 = 16.;
+        const FIRST: usize = 34;
+        let old = *active;
+        let n = NAMES.len();
+        // Keep left/right available to focused sliders and lists below the header.
+        let header = self.focus == 1 || (32..FIRST + n).contains(&self.focus);
+        let keys = header && self.popup == 0 && self.edit == 0;
+        for (id, center, dir, key) in [
+            (32, x + ARROW / 2., -1., 37),
+            (33, x + span - ARROW / 2., 1., 39),
+        ] {
+            let hit = self.hit(c, id, [center - ARROW / 2., 89., ARROW, 38.]);
+            if hit || (keys && self.tap(key)) {
+                *active = (*active + if dir < 0. { n - 1 } else { 1 }) % n;
+                if !hit {
+                    self.focus = FIRST + *active;
+                }
+            }
+            let hot = self.hot.0[id];
+            for i in -6i32..=6 {
+                let v = i as f32;
+                c.diamond(
+                    center + dir * (2.7 + hot - v.abs() * 0.9),
+                    108. + v,
+                    2.5 + hot,
+                    GOLD,
+                );
+            }
+        }
+        let widths = NAMES.map(|t| c.width_of(t, FONT) + GAP);
+        let available = span - 2. * ARROW;
+        let range = tab_range(&widths, *active, available);
+        let extra = (available - widths[range.clone()].iter().sum::<f32>()) / range.len() as f32;
+        let mut left = x + ARROW;
+        // Resolve clicks before painting so only one tab carries the selection marker.
+        let mut centers = [0.; NAMES.len()];
+        for i in range.clone() {
+            let width = widths[i] + extra;
+            if self.hit(c, FIRST + i, [left, 89., width, 38.]) {
+                *active = i;
+            }
+            centers[i] = left + width / 2.;
+            left += width;
+        }
+        for i in range {
+            let id = FIRST + i;
+            let color = if *active == i || self.focus == id {
+                GOLD
+            } else {
+                TEXT
+            };
+            let start = centers[i] - (widths[i] - GAP) / 2.;
+            c.text(start, 108., FONT, NAMES[i], color);
+        }
+        c.diamond(centers[*active], 130., 6., GOLD);
+        old != *active
+    }
     pub fn action(
         &mut self,
         c: &mut Canvas,
@@ -393,6 +454,39 @@ impl Widgets {
             if !self.buffer.is_empty() {
                 *value = self.buffer.clone()
             }
+        }
+    }
+}
+
+// Grow outwards from the selected tab. Only whole labels enter the strip.
+fn tab_range(widths: &[f32], active: usize, available: f32) -> std::ops::Range<usize> {
+    let mut range = active..active + 1;
+    let mut room = available - widths[active];
+    loop {
+        let left = range.start > 0 && widths[range.start - 1] <= room;
+        let right = range.end < widths.len() && widths[range.end] <= room;
+        if left && (!right || active - range.start < range.end - active) {
+            range.start -= 1;
+            room -= widths[range.start];
+        } else if right {
+            room -= widths[range.end];
+            range.end += 1;
+        } else {
+            return range;
+        }
+    }
+}
+
+#[test]
+fn tab_strip_keeps_selection_visible() {
+    let widths = [44., 60., 72., 80., 70., 48., 66.];
+    assert_eq!(tab_range(&widths, 0, 220.), 0..3);
+    assert_eq!(tab_range(&widths, 6, 220.), 4..7);
+    for span in [80., 150., 220., 300., 500.] {
+        for active in 0..widths.len() {
+            let range = tab_range(&widths, active, span);
+            assert!(range.contains(&active));
+            assert!(widths[range].iter().sum::<f32>() <= span);
         }
     }
 }

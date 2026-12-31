@@ -1,7 +1,8 @@
 #![no_std]
-extern "C" {fn main(n:i32,argv:*const *const u8)->i32;fn exit(code:i32)->!;}
+// Rust proc-macro DLLs use the loader's TLS directory and the system UCRT.
+// They have no application main or static C++ constructors.
 #[no_mangle]
-pub unsafe extern "C" fn mainCRTStartup()->!{exit(main(0,core::ptr::null()))}
+pub extern "system" fn _DllMainCRTStartup(_: usize, _: u32, _: usize) -> i32 { 1 }
 extern "C"{fn _crt_atexit(cb:extern "C" fn())->i32;}
 #[no_mangle] pub unsafe extern "C" fn atexit(cb:extern "C" fn())->i32{_crt_atexit(cb)}
 #[export_name="??_7type_info@@6B@"] pub static VTABLE:[usize;2]=[0;2];

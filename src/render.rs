@@ -2027,6 +2027,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 ui.tour = Some(frame);
             }
             c.start(display);
+            if !manual && !tools_preview && ui.inspecting_ecs() {
+                ui.ecs = playable.as_mut().and_then(|actor| actor.ecs_diagnostics());
+            }
             ui.status.clone_from(&actor_frame.label);
             ui.route.clone_from(&actor_frame.route);
             ui.anchor = None;
@@ -2103,6 +2106,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             }
             ui.heading = actor_frame.heading;
             ui.compass = actor_frame.compass;
+            let panel_was_open = ui.panel;
             if ui.update(
                 c,
                 tag,
@@ -2121,6 +2125,11 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 error_fsr,
             ) {
                 break;
+            }
+            // F5 takes focus before the actor update below. Keep the last gameplay
+            // measurement when browsing tabs instead of profiling zero-dt poses.
+            if ui.panel && !panel_was_open {
+                ui.ecs = playable.as_mut().and_then(|actor| actor.ecs_diagnostics());
             }
         }
         sky_state.aa = settings[6] != 0;

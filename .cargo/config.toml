@@ -1,0 +1,5 @@
+[source.crates-io]
+replace-with = "arq-vendor"
+
+[source.arq-vendor]
+directory = "vendor/ecs"
