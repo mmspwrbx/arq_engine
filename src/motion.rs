@@ -77,6 +77,13 @@ impl Default for Frame {
     }
 }
 pub trait Actor {
+    /// Prepare a stationary pose and camera once on entry to the title menu.
+    /// The first call precedes streaming, so a client can resume at a saved site.
+    fn title_view(&mut self, _sky: &mut Sky, _pos: &mut Vec3, _angles: &mut Vec3, out: &mut Frame) {
+        out.active = false;
+    }
+    /// Advance just the title camera while the actor pose stays frozen.
+    fn title_camera(&mut self, _dt: f32, _feet: Vec3, _pos: &mut Vec3, _angles: &mut Vec3) {}
     fn relocate(&mut self, _angles: Vec3) {}
     fn save_game(&self, _sky: &Sky) {}
     fn support(&mut self, _index: usize, _triangles: &[[Vec3; 3]]) {}

@@ -69,6 +69,9 @@ impl Menu {
             saved: true,
         }
     }
+    pub fn title(&self) -> bool {
+        self.page == Page::Home || self.page == Page::Settings && self.back == Page::Home
+    }
     pub fn paused(&self) -> bool {
         self.page == Page::Pause || self.page == Page::Settings && self.back == Page::Pause
     }
@@ -459,4 +462,19 @@ impl Menu {
         }
         false
     }
+}
+
+#[test]
+fn settings_keep_the_originating_camera() {
+    let mut menu = Menu::new(Page::Home, DEFAULT);
+    let mut w = Widgets::default();
+    assert!(menu.title());
+    menu.change(&mut w, Page::Settings);
+    assert!(menu.title() && !menu.paused());
+    menu.change(&mut w, Page::Play);
+    assert!(!menu.title() && !menu.paused());
+    menu.change(&mut w, Page::Pause);
+    assert!(!menu.title() && menu.paused());
+    menu.change(&mut w, Page::Settings);
+    assert!(!menu.title() && menu.paused());
 }

@@ -1768,10 +1768,50 @@ pub unsafe fn run<G: Project>(config: Launch) {
         library.len(),
         starting.elapsed().as_secs_f64() * 1000. - load_ms
     );
+    let mut pos = home;
+    let mut ang = ori;
+    let mut sky_state = sky::Sky::new(G::ENVIRONMENT);
+    sky_state.weather_fx.profiles = G::WEATHER;
+    sky_state.weather_fx.altitude = pos.y;
+    sky_state.weather = weather_id;
+    sky_state
+        .cycle
+        .rebuild(seed, G::climate_config(), G::ENVIRONMENT.temperature);
+    sky_state.cycle.auto = !(suite || dynamic_weather || param("weather=").is_some());
+    sky_state.dof = !args.iter().any(|s| s == "nodof");
+    sky_state.aa = !args.iter().any(|s| s == "noaa");
+    sky_state.view = args
+        .iter()
+        .find_map(|s| s.strip_prefix("view=")?.parse::<i32>().ok())
+        .unwrap_or(0)
+        .clamp(0, 7);
+    let mut ui = debug::Debug::new(&args, manual, settings, seed, pos);
+    if ui_test {
+        ui.menu.page = menu::Page::Home
+    }
+    if let Some(date) = date {
+        sky_state.temperature_bias = param("bias=").unwrap_or(0.).clamp(-40., 40.) as f32;
+        sky_state.day = date.floor() + hour;
+        sky_state.rate = 0.;
+        sky_state.weather = weather_id;
+        sky_state.advance(20.);
+        sky_state.elapsed = G::ENVIRONMENT.elapsed;
+        sky_state.rate = G::ENVIRONMENT.rate;
+    }
+    // Prepare the actual title view before filling the initial resident pages.
+    let mut was_title = manual && ui.menu.title();
+    if was_title {
+        if let Some(ctrl) = playable.as_mut() {
+            ctrl.title_view(&mut sky_state, &mut pos, &mut ang, &mut actor_frame);
+            if actor_frame.active {
+                skin.as_ref().unwrap().upload(&actor_frame);
+            }
+        }
+    }
     let boot = Instant::now();
     loop {
         g.begin();
-        refresh(&mut stream, home, &mut draws);
+        refresh(&mut stream, pos, &mut draws);
         g.end(&[], &[], vk::Fence::null());
         d.queue_wait_idle(q).unwrap();
         if stream.waiting == 0 {
@@ -1823,8 +1863,6 @@ pub unsafe fn run<G: Project>(config: Launch) {
         vk::QueryPool::null()
     };
     let mut groups = String::from("frame,material,ms,vs,fs\n");
-    let mut pos = home;
-    let mut ang = ori;
     let mut prev = platform::mouse();
     let mut look = platform::MouseLook::default();
     let fence = d
@@ -1843,14 +1881,6 @@ pub unsafe fn run<G: Project>(config: Launch) {
     } else {
         None
     };
-    let mut sky_state = sky::Sky::new(G::ENVIRONMENT);
-    sky_state.weather_fx.profiles = G::WEATHER;
-    sky_state.weather_fx.altitude = pos.y;
-    sky_state.weather = weather_id;
-    sky_state
-        .cycle
-        .rebuild(seed, G::climate_config(), G::ENVIRONMENT.temperature);
-    sky_state.cycle.auto = !(suite || dynamic_weather || param("weather=").is_some());
     let movie = args.iter().any(|a| a == "movie");
     let start_day = date.unwrap_or(0.);
     let end_day = param("end=").unwrap_or(start_day + crate::climate::YEAR);
@@ -1912,15 +1942,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     } else {
         None
     };
-    sky_state.dof = !args.iter().any(|s| s == "nodof");
-    sky_state.aa = !args.iter().any(|s| s == "noaa");
-    sky_state.view = args
-        .iter()
-        .find_map(|s| s.strip_prefix("view=")?.parse::<i32>().ok())
-        .unwrap_or(0)
-        .clamp(0, 7);
     let mut air = crate::breeze::Air::new(seed, pos);
-    let mut ui = debug::Debug::new(&args, manual, settings, seed, pos);
     ui.controlled = has_actor;
     ui.lighting = G::LIGHTING;
     if manual && !smoke {
@@ -1939,18 +1961,6 @@ pub unsafe fn run<G: Project>(config: Launch) {
         .map(|m| m.clamp(0., 511.) as u32);
     let sequence = capture && args.iter().any(|a| a == "sequence");
     let mut atmosphere = crate::lighting::Atmosphere::default();
-    if ui_test {
-        ui.menu.page = menu::Page::Home
-    }
-    if let Some(date) = date {
-        sky_state.temperature_bias = param("bias=").unwrap_or(0.).clamp(-40., 40.) as f32;
-        sky_state.day = date.floor() + hour;
-        sky_state.rate = 0.;
-        sky_state.weather = weather_id;
-        sky_state.advance(20.);
-        sky_state.elapsed = G::ENVIRONMENT.elapsed;
-        sky_state.rate = G::ENVIRONMENT.rate;
-    }
     let mut last = Instant::now();
     let mut csv = String::from(
 
@@ -1966,7 +1976,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let mut previous_view = sky_state.view;
     let mut valid_history = false;
     let mut previous_actor = None;
-    let mut last_view = home;
+    let mut last_view = pos;
     let mut pause_started = None;
     let guard = manual || args.iter().any(|a| a == "guard");
     let mut visible_lists: [Vec<(usize, u32, u32, u32)>; 6] = Default::default();
@@ -2324,6 +2334,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 println!("Restored swapchain {w}x{h} bytes {}", g.allocated);
             }
         }
+        let in_title = manual && ui.menu.title();
+        let entering_title = in_title && !was_title;
+        was_title = in_title;
         let had_actor = previous_actor.is_some();
         if let Some(ctrl) = playable.as_mut() {
             // The last frame's fence has signalled. Save the actual interpolated
@@ -2341,8 +2354,17 @@ pub unsafe fn run<G: Project>(config: Launch) {
             let focus =
                 ui.detached.is_none() && (ui.flying() || scripted && !manual && !tools_preview);
             let active = focus || ui.menu.paused() || ui.panel || ui.transition;
-            if ui.detached.is_some() {
-                // Keep the last skinned pose in the world. No input, saves or actor warps during flight.
+            if in_title || ui.detached.is_some() {
+                // Hold the pose without gameplay input, saves or warps.
+                if entering_title {
+                    ctrl.title_view(&mut sky_state, &mut pos, &mut ang, &mut actor_frame);
+                    if actor_frame.active {
+                        skin.as_ref().unwrap().upload(&actor_frame);
+                    }
+                }
+                if in_title && actor_frame.active {
+                    ctrl.title_camera(dt, actor_frame.feet, &mut pos, &mut ang);
+                }
                 actor_frame.sounds.clear();
                 actor_frame.velocity = Vec3::ZERO;
                 platform::wheel();
