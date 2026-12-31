@@ -1,0 +1,11 @@
+[package]
+name = "arq-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[dependencies]
+fastnoise-lite = {path="vendor/noise"}
+ash = {path="vendor/ash/ash", default-features=false, features=["std","debug"]}
+glam = {path="vendor/glam"}
+[profile.release]
+debug = 0
