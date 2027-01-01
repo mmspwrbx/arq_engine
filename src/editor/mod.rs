@@ -535,3 +535,40 @@ pub(super) unsafe fn session(
     d.destroy_pipeline(pipeline, None);
     d.destroy_pipeline_layout(layout, None)
 }
+
+/// Offscreen asset inspector. The caller supplies the same trusted project as preview().
+/// # Safety
+/// Requires matching Vulkan assets and locally compiled, ABI-checked stages.
+pub unsafe fn material<G: Project>() {
+    let content = std::env::var_os("ARQ_STUDIO_ASSETS").unwrap().into();
+    let seed = std::env::args()
+        .nth(2)
+        .unwrap()
+        .parse::<i32>()
+        .unwrap()
+        .clamp(0, 2000000000);
+    let mut args = vec![
+        "material_studio",
+        "shot",
+        "silent",
+        "native",
+        "normal_priority",
+        "nodof",
+        "day=150",
+        "hour=12",
+        "weather=0",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    if let Some(p) = std::env::args().nth(3) {
+        args.push(format!("pose={p}"))
+    }
+    run::<G>(Launch {
+        content,
+        output: std::env::current_dir().unwrap(),
+        args,
+        tag: "forest",
+        seed,
+    })
+}

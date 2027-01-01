@@ -109,7 +109,7 @@ partial class Studio{
    <Span foreground='#B6CD8B' begin='&quot;' end='&quot;' />
    <Rule foreground='#E5A76D'>\b[0-9][0-9._]*</Rule>
    <Rule foreground='#BD9DF4'>\b(fn|pub|crate|let|mut|if|else|use|mod|impl|Self|as|for|while|match|where|struct|enum|trait|const|uniform|void|return|in|out|layout|true|false|unsafe|static|async|move|extern|type|loop|break|continue|ref|super|dyn|self)\b</Rule>
-   <Rule foreground='#65CFC2'>\b([A-Z]\w*|bool|f32|f64|i32|usize|u32|vec[234]|float|uint|int)\b</Rule>
+   <Rule foreground='#65CFC2'>\b([A-Z]\w*|bool|f32|f64|i32|usize|u32|[iub]?vec[234]|mat[234]|sampler2D(Array|Shadow)?|float|uint|int|discard|flat|smooth)\b</Rule>
    <Rule foreground='#80B8FF'>\w+(?=\s*[(!])</Rule>"+
    (md?@"<Rule foreground='#FFBC65'>^#+.*</Rule><Rule foreground='#91D5D4'>\x60[^\x60]*\x60</Rule>":"")+
    (toml?@"<Rule foreground='#FFBC65'>^\[.+\]</Rule><Rule foreground='#82CAFF'>[\w-]+(?=\s*=)</Rule>":"")+
@@ -124,6 +124,7 @@ partial class Studio{
   if(tab==null){
    if(new FileInfo(path).Length>4000000){Notify("File exceeds editor size limit");return;}
    var box=new Avalon.TextEditor{Background=Color(well),Foreground=Color(ink),LineNumbersForeground=Color("#778597"),FontFamily=new FontFamily("Consolas"),FontSize=14,Padding=Gap(8),ShowLineNumbers=true,SyntaxHighlighting=Syntax(path)};
+   if(path.EndsWith(".glsl",StringComparison.OrdinalIgnoreCase)&&path.StartsWith(project.Assets+"\\",StringComparison.OrdinalIgnoreCase)){box.IsReadOnly=true;box.ToolTip="Packed shader source. Edit a draft from materials in FileSystem.";}
    box.Options.IndentationSize=4;box.Options.ConvertTabsToSpaces=true;box.Options.HighlightCurrentLine=true;
    box.TextArea.IndentationStrategy=new ICSharpCode.AvalonEdit.Indentation.CSharp.CSharpIndentationStrategy(box.Options);
    tab=new Tab{File=path,Box=box,Disk=File.ReadAllText(path,Utf)};box.Text=tab.Disk;
@@ -141,6 +142,7 @@ partial class Studio{
  }
  bool Save(Tab tab){
   if(tab==null)return true;
+  if(tab.File.EndsWith(".glsl",StringComparison.OrdinalIgnoreCase)&&tab.Dirty&&tab.File.StartsWith(project.Assets+"\\",StringComparison.OrdinalIgnoreCase)){Notify("Packed shader sources are protected. Use a material fragment draft.");return false;}
   if(!File.Exists(tab.File)||File.ReadAllText(tab.File,Utf)!=tab.Disk){
    var choice=MessageBox.Show("File changed on disk. Overwrite? No reloads the external file.","ARQ Editor",MessageBoxButton.YesNoCancel);
    if(choice==MessageBoxResult.Cancel)return false;

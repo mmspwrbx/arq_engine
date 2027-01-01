@@ -1,7 +1,7 @@
-param([switch]$Run,[switch]$ShellOnly)
+param([switch]$Run,[switch]$ShellOnly,[string]$MaterialTest)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$out="$root/target/location-authoring"
+$out="$root/target/material-studio"
 New-Item -ItemType Directory -Force "$out/content/spv" | Out-Null
 if(!$ShellOnly){
  & "$PSScriptRoot/cargo.ps1" -root $root -command @('build','--features','editor','--bin','arq-editor')
@@ -28,6 +28,14 @@ $refs+=Get-ChildItem "$PSScriptRoot/studio/icons/*.svg","$PSScriptRoot/studio/AR
 Copy-Item "$PSScriptRoot/studio/icons/LICENSE.txt" "$out/Godot-LICENSE.txt"
 Copy-Item "$PSScriptRoot/studio/AvalonEdit-LICENSE.txt" "$out/"
 $src=(Get-ChildItem "$PSScriptRoot/studio/*.cs").FullName
+if($MaterialTest){
+ $src+=(Resolve-Path "$root/tests/MaterialStudio.cs").Path
+ & "$fx/csc.exe" /nologo /target:exe /main:StudioTests /platform:x64 /optimize+ /utf8output "/out:$out/MaterialTests.exe" "/r:$out/ICSharpCode.AvalonEdit.dll" @refs @src
+ if($LASTEXITCODE){throw "Material tests compilation failed"}
+ & "$out/MaterialTests.exe" $MaterialTest
+ if($LASTEXITCODE){throw "Material tests failed"}
+ return
+}
 & "$fx/csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /utf8output "/win32manifest:$PSScriptRoot/studio/app.manifest" "/out:$out/ARQ Editor.exe" "/r:$out/ICSharpCode.AvalonEdit.dll" @refs @src
 if($LASTEXITCODE){throw 'Studio compilation failed'}
 if($Run){ & "$out/ARQ Editor.exe" }

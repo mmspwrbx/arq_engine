@@ -1,5 +1,8 @@
 #[path="location_draw.rs"]
 mod location_draw;
+#[cfg(feature="editor")]
+#[path="material_preview.rs"]
+mod material_preview;
 #[path = "skin.rs"]
 mod skin;
 #[path = "weather_audio.rs"]
@@ -318,11 +321,22 @@ unsafe fn make_pipeline(
     shadow: bool,
     packed_trees: bool,
 ) -> vk::Pipeline {
+    build_pipeline(dir, d, layout, name, shadow, packed_trees, None).unwrap()
+}
+unsafe fn build_pipeline(
+    dir: &std::path::Path,
+    d: &Device,
+    layout: vk::PipelineLayout,
+    name: &str,
+    shadow: bool,
+    packed_trees: bool,
+    replacement: Option<&[Vec<u32>; 2]>,
+) -> Result<vk::Pipeline, vk::Result> {
     let full = matches!(
         name,
         "beams" | "grade" | "edges" | "weights" | "ui" | "precipitation"
     ) || name == "clouds";
-    let mut stages = vec![];
+    let mut stages: Vec<vk::PipelineShaderStageCreateInfo> = vec![];
     let depth_flag = matches!(name, "wood_depth" | "horizon_depth") as u32;
     let depth_data = depth_flag.to_ne_bytes();
     let depth_entry = [vk::SpecializationMapEntry {
@@ -361,15 +375,34 @@ unsafe fn make_pipeline(
         } else {
             name
         };
-        let data = if shader=="preview"{if suffix=="v"{include_bytes!("../shaders/editor/preview.v.spv").to_vec()}else{include_bytes!("../shaders/editor/preview.f.spv").to_vec()}}else if shader == "beams" {
-            include_bytes!("../shaders/beams.f.spv").to_vec()
+        let original;
+        let code = if let Some(pair) = replacement {
+            &pair[stages.len()]
         } else {
-            fs::read(dir.join(format!("{shader}.{suffix}.spv"))).unwrap()
+            let data = if shader == "preview" {
+                if suffix == "v" {
+                    include_bytes!("../shaders/editor/preview.v.spv").to_vec()
+                } else {
+                    include_bytes!("../shaders/editor/preview.f.spv").to_vec()
+                }
+            } else if shader == "beams" {
+                include_bytes!("../shaders/beams.f.spv").to_vec()
+            } else {
+                fs::read(dir.join(format!("{shader}.{suffix}.spv"))).unwrap()
+            };
+            original = ash::util::read_spv(&mut std::io::Cursor::new(data)).unwrap();
+            &original
         };
-        let code = ash::util::read_spv(&mut std::io::Cursor::new(data)).unwrap();
-        let m = d
-            .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)
-            .unwrap();
+        let m =
+            match d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(code), None) {
+                Ok(m) => m,
+                Err(e) => {
+                    for s in stages {
+                        d.destroy_shader_module(s.module, None);
+                    }
+                    return Err(e);
+                }
+            };
         stages.push(
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(kind)
@@ -562,13 +595,19 @@ unsafe fn make_pipeline(
         .color_blend_state(&cb)
         .dynamic_state(&dynstate)
         .push_next(&mut render);
-    let pipe = d
-        .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-        .unwrap()[0];
+    let pipe = d.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None);
     for s in stages {
         d.destroy_shader_module(s.module, None)
     }
-    pipe
+    match pipe {
+        Ok(p) => Ok(p[0]),
+        Err((partial, e)) => {
+            for p in partial {
+                d.destroy_pipeline(p, None);
+            }
+            Err(e)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2047,8 +2086,27 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let mut original_cover = Vec4::ZERO;
     let lifecycle = scripted && present && args.iter().any(|a| a == "lifecycle");
     let seasons = scripted && args.iter().any(|a| a == "annual");
+    #[cfg(feature = "editor")]
+    let mut lab = (shot && args.iter().any(|a| a == "material_studio"))
+        .then(|| material_preview::Lab::new(&mut g, &main_pipes));
     let mut frame = if manual || shot { 0 } else { -48 };
     loop {
+        #[cfg(feature = "editor")]
+        if let Some(lab) = lab.as_mut() {
+            if !lab.next(
+                &d,
+                layout,
+                &names,
+                &mut main_pipes,
+                &sets,
+                &textures,
+                &samplers,
+                wood_depth.is_some(),
+                indirect,
+            ) {
+                break;
+            }
+        }
         let begin = Instant::now();
         let start_cycles = platform::cycles();
         let elapsed = || begin.elapsed().as_secs_f64() * 1000.;
@@ -2658,6 +2716,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
             1. / 60.
         };
         let mut env = sky_state.advance(env_dt);
+        #[cfg(feature = "editor")]
+        if let Some(lab) = &lab {
+            lab.light(&mut env);
+        }
         let walking = actor_frame.active && ui.detached.is_none();
         let observer = if walking { actor_frame.feet } else { pos };
         let velocity = if walking {
@@ -3342,6 +3404,17 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 render(-1, true);
                 d.cmd_end_rendering(c);
             }
+            #[cfg(feature = "editor")]
+            if let Some(lab) = &lab {
+                if lab.isolated() {
+                    scene(false);
+                    bind(lab.slot);
+                    pass(-1);
+                    lab.draw(&g, w, h);
+                    d.cmd_end_rendering(c);
+                    bind_world();
+                }
+            }
             valid_history = true;
             stamp(3);
             g.barrier(
@@ -3665,6 +3738,28 @@ pub unsafe fn run<G: Project>(config: Launch) {
             .unwrap();
             d.unmap_memory(g.buf.iter().find(|x| x.b == read).unwrap().mem);
         }
+        #[cfg(feature = "editor")]
+        if let Some(lab) = &lab {
+            let duration = begin.elapsed().as_secs_f64() * 1000.;
+            let mut t = [0u64; 6];
+            d.get_query_pool_results(
+                query,
+                0,
+                &mut t,
+                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+            )
+            .unwrap();
+            let gpu = (t[5] - t[0]) as f64 * props.limits.timestamp_period as f64 / 1e6;
+            let px = g.map(read);
+            lab.finish(
+                std::slice::from_raw_parts(px, (display.0 * display.1 * 4) as usize),
+                cpu,
+                gpu,
+                duration,
+            );
+            d.unmap_memory(g.buf.iter().find(|x| x.b == read).unwrap().mem);
+            continue;
+        }
         if shot {
             let px = g.map(read);
             let rgba = std::slice::from_raw_parts(
@@ -3834,6 +3929,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
     }
     #[cfg(feature="editor")]
     if let Some(host)=studio{host.release(&d);}
+    #[cfg(feature="editor")]
+    if let Some(lab) = lab {
+        lab.release(&d);
+    }
     if let Some(pass)=locations{pass.release(&d);}
     if let Some(c) = canvas {
         d.device_wait_idle().unwrap();

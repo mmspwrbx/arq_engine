@@ -67,7 +67,7 @@ sealed class Project {
   write(".gitignore","/target/\n");return Load(root,engine);
  }
  public string Binary(string name){return Local(Root,@"target\release\"+name+".exe");}
- public string Work {get{string dir=Local(Root,@"target\location-authoring");Directory.CreateDirectory(dir);return dir;}}
+ public string Work {get{string dir=Local(Root,@"target\material-studio");Directory.CreateDirectory(dir);return dir;}}
 }
 
 partial class Studio : Window {
