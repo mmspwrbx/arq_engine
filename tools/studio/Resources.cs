@@ -58,11 +58,11 @@ partial class Studio{
   }
   if(!sample){
    foreach(var file in Files(LocationFolder).Where(IsLocation))add("locations/"+Path.GetFileName(file),"WorldEnvironment","Location Prefab   /   "+file,()=>ActivateScene(file,false));
+   AddMaterials(add);
    foreach(var file in Files(project.Source).Where(Editable))add("src/"+Project.Relative(project.Source,file),"Script",file,()=>Go(file,1,1));
    foreach(var file in Files(project.Assets).Where(f=>Regex.IsMatch(f,@"\.(png|jpe?g|rgba|wav|ogg|mp3|webp|dds|ktx2|glb|gltf|mesh|anim|json|toml|glsl)$",RegexOptions.IgnoreCase))){
     add("assets/"+Project.Relative(project.Assets,file),"File",file,()=>{if(Editable(file))Go(file,1,1);else MessageBox.Show(Project.Relative(project.Root,file)+"\n"+new FileInfo(file).Length+" bytes   ·   read only","Resource");});
    }
-   AddMaterials(add);
   }
   for(int j=0;j<meshNames.Length;j++){int n=j;add("editor/"+meshNames[j],"MeshInstance3D","Place editor mesh",()=>SpawnProp(n));}
  }

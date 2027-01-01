@@ -39,6 +39,7 @@ partial class Studio {
   console.ScrollIntoView(b);
  }
  void StartPreview(bool world){
+  if(activeWorkspace==3)return;
   StopPreview();primed=false;watch.Restart();metrics.Text="Waiting for world preview...";int rev=++revision;
   materials=new string[0];load.Text="Connecting viewport...";camera.Text="";
   if(world&&provider==null){load.Text="Choose a world provider in Project";return;}
@@ -73,7 +74,7 @@ partial class Studio {
   if(Alive(job)||target==null){Notify("Finish or cancel the current build.");return;}
   buildMessages.Clear();RefreshProblems();
   if(!adapter)SwitchBottom(1);
-  var args="-NoProfile -ExecutionPolicy Bypass -File "+Q(Engine+@"\tools\studio\build.ps1")+" -Root "+Q(target.Root)+" -Action "+action+" -Bin "+(adapter?target.Preview+" -Preview":target.Entry);
+  var args="-NoProfile -ExecutionPolicy Bypass -File "+Q(Engine+@"\tools\studio\build.ps1")+" -Root "+Q(target.Root)+" -Action "+action+" -Bin "+(adapter?target.Preview+" -Preview":target.Entry+(target.Stage&&action=="build"?" -Stage":""));
   var info=Setup("powershell.exe",args,target.Root,target.Work);
   if(adapter)StopPreview();
   Notify(action+"   /   "+target.Name+(adapter?" preview":""));
@@ -91,7 +92,7 @@ partial class Studio {
   if(sample||project.Preview==""){playing=true;Cmd("play");UpdateRun();return;}
   if(!SaveAll())return;
   Build("build",project,false,()=>{
-   var info=Setup(project.Binary(project.Entry),"seed="+header[2],project.Root,project.Work);
+   var info=Setup(project.Stage?Project.Local(project.Work,@"game\"+project.Entry+".exe"):project.Binary(project.Entry),"seed="+header[2],project.Root,project.Work);
    info.EnvironmentVariables["PATH"]=project.Assets+@"\amd;"+info.EnvironmentVariables["PATH"];
    StopPreview();var p=Spawn(info,Log);game=p;playing=true;UpdateRun();Notify("Playing   /   isolated profile");
    Task.Run(()=>{p.WaitForExit();Post(()=>{if(game==p)Stop();});});

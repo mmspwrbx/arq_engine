@@ -15,7 +15,7 @@ using System.Text.RegularExpressions;
 using System.Globalization;
 using System.Web.Script.Serialization;
 using Forms = System.Windows.Forms;
-using Avalon = ICSharpCode.AvalonEdit;
+
 
 partial class Studio {
  static string MaterialRoot(Project project){
@@ -35,6 +35,7 @@ partial class Studio {
   public readonly Dictionary<int,string> AllMaps=new Dictionary<int,string>();
   public string Source(string ext){return Project.Local(ProjectData.Assets,"spv/"+Entry.Stage+"."+ext);}
   public Compiler(Project project,MaterialArchive archive,SurfaceEntry entry){
+   if(entry.Source!="ARQ"||entry.Pipeline!="assets.vk/1257"||archive.Stage(entry.Slot)!=entry.Stage)throw new InvalidDataException("Profile does not match the archive pipeline");
    ProjectData=project;Archive=archive;Entry=entry;
    Root=Path.Combine(project.Work,"studio-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(Root);
    if(!Regex.IsMatch(entry.Stage,@"^[a-zA-Z0-9_]+$")||!Regex.IsMatch(entry.Pose,@"^-?[\d.]+(,-?[\d.]+){4}$"))throw new InvalidDataException("Invalid shader profile");
@@ -68,18 +69,19 @@ partial class Studio {
    var s=Regex.Replace(code,@"/\*[\s\S]*?\*/|//[^\n]*","");
    return String.Join("\n",Regex.Matches(s,@"(?m)^\s*#[^\n]+|\blayout\s*\([^)]+\)\s*(?:uniform\s+\w+\s*\{[^}]*\}[^;]*|[^;]+);|\b(?:uniform|buffer|shared|attribute|varying|push_constant|gl_FragDepth|gl_SampleMask|gl_FragStencilRefARB)\b").Cast<Match>().Select(m=>m.Value.Trim()));
   }
-  public string Generate(Look doc,out string note){
+  public string Generate(Look doc,out string note,bool cook=false){
    Validate(doc);
    string code=doc.Draft==""?Fragment:doc.Draft;
    if(Interface(code)!=Interface(Fragment))throw new InvalidDataException("Shader interface or directives changed. Keep the original stages and bindings.");
-   if(!doc.Color.SequenceEqual(Default().Color)){
+   if(cook&&(doc.Draft!=""||!Regex.IsMatch(code,@"uniform Material\{vec4 year_state;\s*vec4 _gapyear_state;")||Regex.Matches(code,@"\b_gapyear_state\b").Count!=1))throw new InvalidDataException("Game assignments require the original fragment and reserved parameter vector. Use the graph to edit RGB.");
+   if(cook||!doc.Color.SequenceEqual(Default().Color)){
     string source="vec3("+Entry.RGB+")";
     if(Regex.Matches(code,Regex.Escape(source)).Count!=1)throw new InvalidDataException("Color anchor missing or ambiguous. Reset color before editing that literal.");
-    code=code.Replace(source,Wires.Vec(doc.Color));
+    code=code.Replace(source,cook?"_gapyear_state.rgb":Wires.Vec(doc.Color));
    }
-   if(doc.Scalar!=Entry.Default){
+   if(cook||doc.Scalar!=Entry.Default){
     if(Regex.Matches(code,Regex.Escape(Entry.Anchor)).Count!=1)throw new InvalidDataException("Numeric anchor missing or ambiguous");
-    code=code.Replace(Entry.Anchor,Wires.Num(doc.Scalar)+Regex.Replace(Entry.Anchor,@"^[0-9.]+",""));
+    code=code.Replace(Entry.Anchor,(cook?"_gapyear_state.a":Wires.Num(doc.Scalar))+Regex.Replace(Entry.Anchor,@"^[0-9.]+",""));
    }
    var graph=Wires.Emit(doc,Tex,out note);
    int end=code.LastIndexOf('}');
@@ -123,10 +125,12 @@ gl_Position=vec4(q.x*0.455,-q.y*0.81,0.5-0.31*q.z,1.);
    if(Directory.Exists(root))foreach(string dir in Directory.GetDirectories(root).OrderByDescending(x=>x)){
     var f=Path.Combine(dir,"blender.shared","shaderc_shared.dll");if(File.Exists(f))return f;
    }
+   var steam=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),@"Steam\steamapps\common\Blender\blender.shared\shaderc_shared.dll");
+   if(File.Exists(steam))return steam;
    throw new IOException("Set ARQ_SHADERC to shaderc_shared.dll");
   }
-  public string Compile(Look doc,int shape,int rev){
-   string note;string frag=Generate(doc,out note);
+  public string Compile(Look doc,int shape,int rev,bool cook=false){
+   string note;string frag=Generate(doc,out note,cook);
    string dir=Path.Combine(Root,"v"+rev);
    Directory.CreateDirectory(dir);
    var rows=frag.Split('\n');

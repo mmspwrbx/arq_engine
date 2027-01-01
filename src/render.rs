@@ -3,6 +3,8 @@ mod location_draw;
 #[cfg(feature="editor")]
 #[path="material_preview.rs"]
 mod material_preview;
+#[path = "material_runtime.rs"]
+mod material_runtime;
 #[path = "skin.rs"]
 mod skin;
 #[path = "weather_audio.rs"]
@@ -1456,6 +1458,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
         .then(|| make_pipeline(&shader_dir, &d, layout, "wood_depth", false, indirect));
     let mut pipes = HashMap::new();
     let mut main_pipes = vec![];
+    let mut cooked = material_runtime::load(&content);
+    let mut custom_pipes = Vec::new();
     let mut shade_pipes = vec![];
     for i in 0..nm as usize {
         let mut name = String::from_utf8_lossy(r.take(32))
@@ -1475,6 +1479,20 @@ pub unsafe fn run<G: Project>(config: Launch) {
             }
             .into()
         }
+        // Keep the original descriptor and pipeline together on any failure.
+        let override_slot = cooked.remove(&i).and_then(|material| {
+            let record = &r.data[r.p - 2080..r.p + 96];
+            match material.pipeline(&shader_dir, &d, layout, &name, wood_depth.is_some(), indirect, record, &textures) {
+                Some(pipe) => {
+                    custom_pipes.push(pipe);
+                    // std140 Material._gapyear_state, unused by stock passes.
+                    ptr::copy_nonoverlapping(material.params.as_ptr(), mp.add(i * 2048 + 16).cast(), 4);
+                    eprintln!("Material slot {i}: {name} override");
+                    Some((pipe, material.maps))
+                }
+                None => { eprintln!("Incompatible material slot {i}: using {name}"); None }
+            }
+        });
         ranges.push(*(mp.add(i * 2048 + 1024) as *const f32));
         let bi = [
             vk::DescriptorBufferInfo::default()
@@ -1494,6 +1512,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 } else {
                     let id = r.u() as usize;
                     let code = r.u() as usize;
+                    let id = override_slot.as_ref().and_then(|(_, maps)| maps[j - 1]).unwrap_or(id);
                     if name == "ground" && j == 4 && footprint_field.is_some() {
                         (footprint_field.unwrap().0, 1)
                     } else {
@@ -1562,7 +1581,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             };
             (a, b)
         });
-        main_pipes.push(pair.0);
+        main_pipes.push(override_slot.map_or(pair.0, |(pipe, _)| pipe));
         shade_pipes.push(pair.1);
         names.push(name)
     }
@@ -2101,6 +2120,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 &sets,
                 &textures,
                 &samplers,
+                mp,
                 wood_depth.is_some(),
                 indirect,
             ) {
@@ -3948,6 +3968,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
     if manual || present {
         sw.destroy_swapchain(chain, None);
         surface_api.destroy_surface(surface, None)
+    }
+    for pipe in custom_pipes {
+        d.destroy_pipeline(pipe, None);
     }
     for (_, (a, b)) in pipes {
         d.destroy_pipeline(a, None);

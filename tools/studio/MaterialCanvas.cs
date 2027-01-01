@@ -82,7 +82,21 @@ partial class Studio {
     if(a.Key==Key.Home)Fit();
    };
   }
+  public void Terrain(){
+   Change(()=>{
+    doc.Nodes.Clear();
+    var h=Wires.Add(doc,"Height",0,205);var s=Wires.Add(doc,"Slope",0,305);
+    var f=Wires.Add(doc,"Relief",214,220);f.Pins=new[]{h.Id,s.Id};
+    var a=Wires.Add(doc,"Color",214,0);a.V=new[]{1.0,.76,.55};
+    var b=Wires.Add(doc,"Color",214,104);b.V=new[]{.42,.78,.96};
+    var tint=Wires.Add(doc,"Mix",432,93);tint.Pins=new[]{a.Id,b.Id,f.Id};
+    var src=Wires.Add(doc,"Surface",432,0);
+    var mul=Wires.Add(doc,"Multiply",655,44);mul.Pins=new[]{src.Id,tint.Id};
+    Wires.Add(doc,"Material Output",870,45).Pins[0]=mul.Id;
+   });
+  }
   void Picker(){
+   if(definition!=null){message.Text="Open the parent definition to edit this graph";return;}
    var list=Menu();list.PlacementTarget=searchNode;
    foreach(string kind in Wires.Types.Keys.Where(x=>x.IndexOf(searchNode.Text,StringComparison.OrdinalIgnoreCase)>=0&&x!="Material Output")){
     MenuItem(list,kind,()=>{
@@ -149,7 +163,7 @@ partial class Studio {
     stack.Children.Add(Block(Text(n.Kind+"    #"+n.Id,n.Id==selectedNode?gold:ink,15),n.Id==selectedNode?hot:panel,6));
     var body=new Grid{Height=35+23*Math.Max(0,n.Pins.Length-1),Margin=new Thickness(14,0,14,0)};
     for(int k=0;k<n.Pins.Length;k++){
-     string label=TypeName(sig[k+1]);if(n.Pins.Length>1)label=(n.Kind=="Color Ramp"?new[]{"T","Low","High"}:new[]{"A","B","Fac"})[k]+" · "+label;
+     string label=TypeName(sig[k+1]);if(n.Pins.Length>1)label=(n.Kind=="Color Ramp"?new[]{"T","Low","High"}:n.Kind=="Relief"?new[]{"Height","Slope"}:new[]{"A","B","Fac"})[k]+" · "+label;
      body.Children.Add(new TextBlock{Text=label,Foreground=Color(Socket(sig[k+1])),FontSize=13,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,5+23*k,0,0)});
     }
     if(sig[0]!='-')body.Children.Add(new TextBlock{Text=TypeName(sig[0]),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Foreground=Color(Socket(sig[0])),Margin=new Thickness(0,5,0,0)});

@@ -23,8 +23,8 @@ partial class Studio{
   tabsKey=null;materials=new string[0];activeWorkspace=0;
   var file=Menu();
   if(!sample){MenuItem(file,"New Location Prefab...",()=>PickLocation(true));MenuItem(file,"Open Location Prefab...",()=>PickLocation(false));MenuItem(file,"New Scene          Ctrl+N",()=>PickScene(true));MenuItem(file,"Open Scene       Ctrl+O",()=>PickScene(false));}
-  MenuItem(file,"Save Scene         Ctrl+S",SaveScene);MenuItem(file,"Quit",Close);
-  var edit=Menu();MenuItem(edit,"Undo    Ctrl+Z",()=>{if(activeWorkspace==2&&active!=null)active.Box.Undo();else Cmd("undo");});MenuItem(edit,"Redo    Ctrl+Y",()=>{if(activeWorkspace==2&&active!=null)active.Box.Redo();else Cmd("redo");});MenuItem(edit,"Duplicate     Ctrl+D",()=>Cmd("duplicate"));MenuItem(edit,"Delete",()=>Cmd("delete"));
+  MenuItem(file,"Save                Ctrl+S",SaveCurrent);MenuItem(file,"Quit",Close);
+  var edit=Menu();MenuItem(edit,"Undo    Ctrl+Z",()=>{if(activeWorkspace==3){if(bench!=null)bench.History(false);}else if(activeWorkspace==2&&active!=null)active.Box.Undo();else Cmd("undo");});MenuItem(edit,"Redo    Ctrl+Y",()=>{if(activeWorkspace==3){if(bench!=null)bench.History(true);}else if(activeWorkspace==2&&active!=null)active.Box.Redo();else Cmd("redo");});MenuItem(edit,"Duplicate     Ctrl+D",()=>Cmd("duplicate"));MenuItem(edit,"Delete",()=>Cmd("delete"));
   var view=Menu();MenuItem(view,"Default theme",()=>Theme(false));MenuItem(view,"Gray theme",()=>Theme(true));
   MenuItem(view,"Increase UI scale",()=>Zoom(scale+0.1));MenuItem(view,"Decrease UI scale",()=>Zoom(scale-0.1));MenuItem(view,"Reset scale   100%",()=>Zoom(1));MenuItem(view,"Reset layout",ResetDocks);
   var proj=Menu();MenuItem(proj,"Project Manager",Manager);MenuItem(proj,"New Project",Create);MenuItem(proj,"Open Project",Pick);
@@ -40,11 +40,12 @@ partial class Studio{
   var menus=Row(brand,Drop("Scene",file),Drop("Project",proj),Drop("Edit",edit),Drop("Debug",tools),Drop("Editor",view),Drop("Help",help));
   foreach(Button b in menus.Children.OfType<Button>()){b.Background=Color(bg);b.Padding=new Thickness(7,3,7,3);}
   Cell(top,menus,0);
-  spaces=new[]{ActionIcon("Node3D","3D","3D viewport   F7",()=>Workspace(0)),ActionIcon("Script","Script","Script Editor   F6",()=>Workspace(2))};
+  spaces=new[]{ActionIcon("Node3D","3D","3D viewport   F7",()=>Workspace(0)),ActionIcon("Script","Script","Script Editor   F6",()=>Workspace(2)),ActionIcon("Object","Material","Material Studio   F9",MaterialTab)};
+  if(sample||project.Preview=="")spaces[2].Visibility=Visibility.Collapsed;
   if(sample)spaces[1].Visibility=Visibility.Collapsed;
   var main=Row(spaces);main.HorizontalAlignment=HorizontalAlignment.Center;Cell(top,main,1);
   playControl=ActionIcon("Play","","Play   F5",Run);halt=ActionIcon("Stop","","Stop or cancel build   F8",Stop);
-  var run=Row(ActionIcon("Save","","Save   Ctrl+S",()=>{if(activeWorkspace==2)SaveCode();else SaveScene();}),playControl,halt);
+  var run=Row(ActionIcon("Save","","Save   Ctrl+S",()=>{SaveCurrent();}),playControl,halt);
   if(!sample)run.Children.Add(Btn("Build",()=>BuildUser("build")));
   run.HorizontalAlignment=HorizontalAlignment.Right;Cell(top,run,2);Docked(root,top);UpdateRun();
   status=Text("Ready",muted,12);camera=Text("",muted,12);load=Text("",gold,12);
@@ -66,6 +67,7 @@ partial class Studio{
   load.HorizontalAlignment=HorizontalAlignment.Right;bar.Children.Add(load);Docked(viewport,Block(bar,panel,4));
   var native=new System.Windows.Forms.Integration.WindowsFormsHost();surface=new Forms.Panel{BackColor=System.Drawing.Color.FromArgb(25,29,36)};native.Child=surface;
   viewport.Children.Add(native);code=CodePanel();deck.Children.Add(code);
+  materialDeck=new Grid{Background=Color(well)};deck.Children.Add(materialDeck);
   var left=new DockPanel();var actions=new DockPanel{Margin=new Thickness(0,0,0,4)};
   var add=Menu();if(!sample)MenuItem(add,"Procedural World",AddWorld);
   for(int n=0;n<meshNames.Length;n++){int j=n;MenuItem(add,meshNames[j],()=>SpawnProp(j));}
@@ -74,7 +76,8 @@ partial class Studio{
   Docked(actions,Block(Icon("Search"),panel,5),Dock.Right);actions.Children.Add(search);Docked(left,actions);
   hierarchy=new StackPanel();var tree=Scroll(hierarchy);tree.ContextMenu=add;left.Children.Add(Block(tree,well,4));
   inspector=new StackPanel{Margin=Gap(4)};
-  docks=new[]{DockArea(0,"Scene",left),DockArea(1,"FileSystem",ResourceTree()),DockArea(2,"Inspector",Scroll(inspector))};
+  var rightHost=new Grid();materialDetails=new Grid();sceneDetails=Scroll(inspector);rightHost.Children.Add(sceneDetails);rightHost.Children.Add(materialDetails);
+  docks=new[]{DockArea(0,"Scene",left),DockArea(1,"FileSystem",ResourceTree()),DockArea(2,"Inspector",rightHost)};
   ArrangeDocks();Sizes();OutputPanel();root.Children.Add(layout);
   Workspace(0);Tool(0);Notify("Ready    ·    Hold right mouse + WASD to fly");RefreshAssets();
  }

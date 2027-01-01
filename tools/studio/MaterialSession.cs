@@ -41,29 +41,32 @@ partial class Studio {
   }
   public Snapshot Render(Look state,int shape,double yaw,double pitch,int samples){
    if(closed)throw new ObjectDisposedException("Preview");
-   string note;string frag=compiler.Generate(state,out note);
+   bool parameters=state.Draft=="";
+   string note;string frag=compiler.Generate(state,out note,parameters);
    string key=shape+" "+String.Join(",",state.Maps.OrderBy(k=>k.Key))+"\n"+frag;
    int rev=active;
    if(!Alive(worker)||key!=current){
     if(!cache.TryGetValue(key,out rev)){
-     rev=++revision;compiler.Compile(state,shape,rev);
+     rev=++revision;compiler.Compile(state,shape,rev,parameters);
      if(cache.Count>=24)cache.Clear();cache[key]=rev;
     }
    }
    if(closed)throw new ObjectDisposedException("Preview");
    if(!Alive(worker))Start();
    string command=rev+" "+state.Slot+" "+compiler.Entry.Stage+" "+String.Join(" ",new[]{yaw,pitch,state.Background,state.Sun,state.Haze}.Select(Wires.Num));
+   if(parameters)command+=" "+String.Join(" ",state.Color.Concat(new[]{state.Scalar}).Select(Wires.Num));
    double cpu=0,gpu=0,wall=0;
    for(int i=samples>1?-1:0;i<samples;i++){
     Send(worker,command);
     while(true){
      var read=worker.StandardOutput.ReadLineAsync();
-     if(!read.Wait(30000)){End(worker);throw new IOException("Preview timed out");}
+     if(!read.Wait(active==0?90000:30000)){End(worker);throw new IOException("Preview timed out");}
      string line=read.Result;
      if(line==null)throw new IOException("Preview stopped. See "+compiler.Root);
      if(line.StartsWith("#failed"))throw new IOException(line);
      if(!line.StartsWith("#frame ")){File.AppendAllText(compiler.Root+"/runtime.log",line+"\n");continue;}
      string[] r=line.Split(' ');
+     if(parameters&&(r.Length<6||r[5]!="params1"))throw new IOException("Old preview adapter. Use Project > Rebuild preview.");
      if(r[1]!=rev.ToString())throw new IOException("Unexpected frame revision");
      if(i>=0){cpu+=double.Parse(r[2],CultureInfo.InvariantCulture);gpu+=double.Parse(r[3],CultureInfo.InvariantCulture);wall+=double.Parse(r[4],CultureInfo.InvariantCulture);}
      break;

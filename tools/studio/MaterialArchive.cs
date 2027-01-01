@@ -15,10 +15,12 @@ using System.Text.RegularExpressions;
 using System.Globalization;
 using System.Web.Script.Serialization;
 using Forms = System.Windows.Forms;
-using Avalon = ICSharpCode.AvalonEdit;
+
 using V3 = System.Windows.Media.Media3D.Vector3D;
 
 sealed class SurfaceEntry {
+ public string Source {get;set;}
+ public string Pipeline {get;set;}
  public int Slot {get;set;}
  public string Stage {get;set;}
  public string Title {get;set;}
@@ -68,6 +70,12 @@ sealed class MaterialArchive {
    }
    if(b.Position!=b.Length)throw new InvalidDataException("Unknown package tail");
   }
+ }
+ public byte[] Record(int index){return new ArraySegment<byte>(data,Slots[index].Block-32,2176).ToArray();}
+ public string Stage(int index){
+  var slot=Slots[index];Func<int,bool> flag=n=>data[slot.Block+n]!=0;
+  if(slot.Name!="meadow"||flag(576))return slot.Name;
+  return !flag(544)?"ground":flag(704)?"finegrass":flag(768)?"fargrass":"lawn";
  }
  public BitmapSource Thumbnail(int id){
   var img=Images[id];if(img.Format!=5)return null;

@@ -1,7 +1,7 @@
 param([switch]$Run,[switch]$ShellOnly,[string]$MaterialTest)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$out="$root/target/material-studio"
+$out="$root/target/material-studio-phase2"
 New-Item -ItemType Directory -Force "$out/content/spv" | Out-Null
 if(!$ShellOnly){
  & "$PSScriptRoot/cargo.ps1" -root $root -command @('build','--features','editor','--bin','arq-editor')
@@ -19,7 +19,11 @@ if((Get-FileHash $package).Hash -ne '8AC3E5AA2BB6178D92CBE72C7900A683FAB0AEE66A8
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $pkg=[IO.Compression.ZipFile]::OpenRead($package)
 try {
- [IO.Compression.ZipFileExtensions]::ExtractToFile($pkg.GetEntry('lib/net462/ICSharpCode.AvalonEdit.dll'),"$out/ICSharpCode.AvalonEdit.dll",$true)
+ $dll="$out/ICSharpCode.AvalonEdit.dll"
+ # Keep a running editor's verified dependency mapped during headless tests.
+ if(!(Test-Path -LiteralPath $dll) -or (Get-FileHash $dll).Hash -ne 'B0032716709359F7361D5A2DDC8E2AD457A1448A093FB4900E0336312B0A10C7'){
+  [IO.Compression.ZipFileExtensions]::ExtractToFile($pkg.GetEntry('lib/net462/ICSharpCode.AvalonEdit.dll'),$dll,$true)
+ }
 }finally{$pkg.Dispose()}
 $fx="$env:windir/Microsoft.NET/Framework64/v4.0.30319"
 $refs=@('System.Web.Extensions','System.Windows.Forms','System.Drawing','System.Xaml','System.Xml','System.Core','System')|ForEach-Object {"/r:$fx/$_.dll"}

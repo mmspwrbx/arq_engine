@@ -15,7 +15,7 @@ using System.Text.RegularExpressions;
 using System.Globalization;
 using System.Web.Script.Serialization;
 using Forms = System.Windows.Forms;
-using Avalon = ICSharpCode.AvalonEdit;
+
 
 // Node IDs are local to the resource. Inputs store upstream IDs, not UI object references.
 sealed class MatNode {
@@ -24,7 +24,7 @@ sealed class MatNode {
  public double X,Y;
  public int[] Pins=new int[0];
  public double[] V=new double[]{.6,.6,.6};
- public int Binding;
+ public int Binding=0;
 }
 sealed class Look {
  public int Format=1,Slot;
@@ -34,7 +34,19 @@ sealed class Look {
  public Dictionary<string,int> Maps=new Dictionary<string,int>();
  public List<MatNode> Nodes=new List<MatNode>();
  public string Draft="";
- public string Encode(){return new JavaScriptSerializer().Serialize(this);}
+ // Reflection order can change after a GC. History and disk conflict checks
+ // compare canonical snapshots, including stable ordering for bindings.
+ public string Encode(){
+  var fields=new SortedDictionary<string,object>(StringComparer.Ordinal){
+   {"Format",Format},{"Slot",Slot},{"Color",Color},{"Scalar",Scalar},{"Sun",Sun},
+   {"Haze",Haze},{"Background",Background},{"Draft",Draft},
+   {"Maps",new SortedDictionary<string,int>(Maps,StringComparer.Ordinal)},
+   {"Nodes",Nodes.Select(n=>new SortedDictionary<string,object>(StringComparer.Ordinal){
+    {"Id",n.Id},{"Kind",n.Kind},{"X",n.X},{"Y",n.Y},{"Pins",n.Pins},{"V",n.V},{"Binding",n.Binding}
+   }).ToArray()}
+  };
+  return new JavaScriptSerializer().Serialize(fields);
+ }
  public static Look Decode(string json){return new JavaScriptSerializer().Deserialize<Look>(json);}
  public Look Copy(){return Decode(Encode());}
 }
@@ -44,7 +56,7 @@ static class Wires {
   {"Material Output","-c"},{"Surface","c"},{"Color","c"},{"Float","f"},{"Vector","c"},
   {"Texture Sample","cu"},{"UV","u"},{"Normal","c"},{"Mix","cccf"},{"Multiply","ccc"},
   {"Add","ccc"},{"Clamp","ff"},{"Color Ramp","cfcc"},{"Noise","fc"},{"World Position","c"},
-  {"Slope","f"},{"Height","f"},{"Time","f"},{"Wind","c"},{"Snow","f"},{"Season","f"}
+  {"Relief","fff"},{"Slope","f"},{"Height","f"},{"Time","f"},{"Wind","c"},{"Snow","f"},{"Season","f"}
  };
  public static MatNode Add(Look doc,string kind,double x,double y){
   var n=new MatNode{Id=doc.Nodes.Select(a=>a.Id).DefaultIfEmpty().Max()+1,Kind=kind,X=x,Y=y,Pins=new int[Types[kind].Length-1]};
@@ -106,6 +118,7 @@ static class Wires {
    case "Color Ramp":result="mix("+p[1]+","+p[2]+",smoothstep(0.,1.,"+p[0]+"))";break;
    case "Noise":result="fract(sin(dot(floor("+p[0]+"*8.),vec3(12.9898,78.233,39.425)))*43758.5453)";break;
    case "World Position":result="wpos";break;
+   case "Relief":result="clamp("+p[0]+" * 0.035 + "+p[1]+" * 1.8, 0., 1.)";break;
    case "Slope":result="1.-clamp(normalize(mat3(inverse(vw))*NORMAL).y,0.,1.)";break;
    case "Height":result="wpos.y";break;
    case "Time":result="screen.z";break;

@@ -228,6 +228,8 @@ partial class Studio : Window {
   if(doc==null)return;bool ctrl=Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
   if(e.Key==Key.F6&&!sample){Workspace(2);e.Handled=true;return;}
   if(e.Key==Key.F7){Workspace(0);e.Handled=true;return;}
+  if(e.Key==Key.F9&&!sample){MaterialTab();e.Handled=true;return;}
+  if(activeWorkspace==3&&e.Key!=Key.F8&&e.Key!=Key.F5){if(bench!=null)bench.KeyPress(e);return;}
   if(e.Key==Key.F8){Stop();e.Handled=true;return;}
   if(ctrl&&e.Key==Key.O){PickScene(false);e.Handled=true;return;}
   if(ctrl&&e.Key==Key.S){if(activeWorkspace==2)SaveCode();else SaveScene();e.Handled=true;return;}
@@ -243,8 +245,11 @@ partial class Studio : Window {
  void Tool(int n){tool=n;Send(preview,"tool\t"+n);Active(modes,n);}
  void Active(Button[] buttons,int n){for(int j=0;j<buttons.Length;j++){buttons[j].Foreground=Color(n==j?gold:muted);buttons[j].Background=Color(n==j?hot:panel);}}
  void Workspace(int n){
-  if(n==2&&sample)return;activeWorkspace=n;Active(spaces,n==2?1:0);
-  viewport.Visibility=n==2?Visibility.Collapsed:Visibility.Visible;code.Visibility=n==2?Visibility.Visible:Visibility.Collapsed;
-  if(n==2)InitCode();else RefreshDetails();
+  if(n==2&&sample)return;bool material=n==3;activeWorkspace=n;Active(spaces,material?2:n==2?1:0);
+  materialDeck.Visibility=material?Visibility.Visible:Visibility.Collapsed;
+  materialDetails.Visibility=materialDeck.Visibility;sceneDetails.Visibility=material?Visibility.Collapsed:Visibility.Visible;
+  if(material)StopPreview();else if(n==0&&header!=null&&preview==null&&!playing)StartPreview(header[5].StartsWith("1 "));
+  viewport.Visibility=n!=0?Visibility.Collapsed:Visibility.Visible;code.Visibility=n==2?Visibility.Visible:Visibility.Collapsed;
+  if(n==2)InitCode();else if(!material)RefreshDetails();
  }
 }

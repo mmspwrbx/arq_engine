@@ -25,7 +25,11 @@ partial class Studio {
    var catalog=Catalog(project);if(catalog.Length==0)return;
    string path=Project.Local(project.Assets,"assets.vk");
    if(path!=libraryPath){library=new MaterialArchive(path);libraryPath=path;}
+   var sources=new JavaScriptSerializer().Deserialize<Sources>(ResourceText(Project.Local(MaterialRoot(project),"sources.json")));
+   if(sources.Format!=1||sources.Packed.Source!="ARQ"||sources.Packed.Pipeline!="assets.vk/1257")throw new InvalidDataException("Unsupported material provenance");
+   foreach(var item in sources.Imported)add("materials/Blender/"+item.Title,"Object","Read only   /   "+item.Author,()=>Imported(item));
    foreach(var e in catalog){
+    if(e.Source!="ARQ"||e.Pipeline!=sources.Packed.Pipeline||library.Stage(e.Slot)!=e.Stage)throw new IOException("Invalid material profile for slot "+e.Slot);
     var slot=library.Slots[e.Slot];
     add("materials/"+e.Title+"  ·  "+e.Slot,"Object",slot.Name+"   /   "+e.Stage,()=>OpenMaterial(e,null));
    }
@@ -34,23 +38,20 @@ partial class Studio {
     var slot=library.Slots[i];
     add("materials/Packed/"+slot.Name+"  ·  "+index,"Object","Inspect packed data",()=>Packed(index));
    }
-   foreach(var f in Directory.GetFiles(MaterialRoot(project)).Where(x=>x.EndsWith(".arqmat")||x.EndsWith(".arqlook"))){
-    add("materials/"+(f.EndsWith(".arqlook")?"Presets/":"Variants/")+Path.GetFileName(f),"Object",f,()=>{
+   foreach(var f in Directory.GetFiles(MaterialRoot(project)).Where(x=>x.EndsWith(".arqdef")||x.EndsWith(".arqinst")||x.EndsWith(".arqmat")||x.EndsWith(".arqlook"))){
+    add("materials/"+(f.EndsWith(".arqlook")?"Presets/":f.EndsWith(".arqdef")?"Definitions/":f.EndsWith(".arqinst")?"Instances/":"Variants/")+Path.GetFileName(f),"Object",f,()=>{
      try{var doc=ReadLook(f);OpenMaterial(catalog.Single(e=>e.Slot==doc.Slot),f);}catch(Exception err){Notify(err.Message);}
     });
    }
   }catch(Exception e){Notify("Material catalog   /   "+e.Message);}
  }
- static void SaveLook(string root,string file,string work,Look state,string expected){
+ static void SaveLook(string root,string file,string work,Look state,string expected,string definition=null){
   Project.Local(root,file);
-  if(File.Exists(file)&&Look.Decode(File.ReadAllText(file,Utf)).Encode()!=expected)throw new IOException("File changed on disk. Save a new variant.");
-  string tmp=Path.Combine(work,Guid.NewGuid()+".new");File.WriteAllText(tmp,state.Encode(),Utf);
-  if(File.Exists(file))File.Replace(tmp,file,null);else File.Move(tmp,file);
+  if(File.Exists(file)&&ResolveLook(root,file).Encode()!=expected)throw new IOException("File changed on disk. Save a new variant.");
+  AtomicWrite(file,work,Utf.GetBytes(SerializeLook(state,definition)));
  }
  Look ReadLook(string path){
-  Project.Local(MaterialRoot(project),path);
-  if(new FileInfo(path).Length>2097152)throw new IOException("Material too large");
-  return Look.Decode(File.ReadAllText(path,Utf));
+  return ResolveLook(MaterialRoot(project),path);
  }
  void Packed(int slot){
   var s=library.Slots[slot];var list=new StackPanel{Margin=Gap(14)};
@@ -62,28 +63,28 @@ partial class Studio {
    list.Children.Add(Block(r,well,4));
   }
   list.Children.Add(Text(library.Fields(slot,Path.Combine(project.Assets,"layouts.json")),muted,12));
-  new Window{Owner=this,Title="Material   /   "+s.Name,Width=480,Height=630,Background=Color(well),Content=Scroll(list),WindowStartupLocation=WindowStartupLocation.CenterOwner}.ShowDialog();
+  var details=new StackPanel{Margin=Gap(10)};details.Children.Add(Text("Source    /    ARQ    ·    Packed",gold));details.Children.Add(Text(s.Name+"   #"+slot,muted));
+  ShowReference(s.Name,list,details);
  }
- void OpenMaterial(SurfaceEntry entry,string file){
+ void OpenMaterial(SurfaceEntry entry,string file,bool terrain=false){
   if(placement||playing||Alive(job)||survey!=null){Notify("Stop the current preview or build first.");return;}
   if(!File.Exists(project.Binary(project.Preview))){
-   Build("build",project,true,()=>OpenMaterial(entry,file));return;
+   Build("build",project,true,()=>OpenMaterial(entry,file,terrain));return;
   }
   try{
    var engine=new Compiler(project,library,entry);
-   var bench=new Bench(this,engine,file==null?engine.Default():ReadLook(file),file);
-   StopPreview();bench.Show();
+   if(bench!=null&&!bench.CanDiscard())return;
+   var next=new Bench(this,engine,file==null?engine.Default():ReadLook(file),file);
+   if(terrain)next.Terrain();
+   CloseMaterial();bench=next;bench.Mount();Workspace(3);
   }catch(Exception e){Notify("Material Studio   /   "+e.Message);}
-  finally{
-   if(header!=null&&preview==null)StartPreview(header[5].StartsWith("1 "));
-   RefreshAssets();
-  }
+
  }
  sealed partial class Bench {
   readonly Studio owner;
   readonly Compiler compiler;
   readonly MaterialSession session;
-  readonly Window window;
+
   readonly StackPanel inspector=new StackPanel();
   readonly DockPanel root=new DockPanel(),workspace=new DockPanel();
   readonly Grid lowerPanel=new Grid();
@@ -106,15 +107,13 @@ partial class Studio {
    compiler=engine;owner=parent;doc=state;engine.Validate(doc);path=file;saved=doc.Encode();
    snapshots[0]=engine.Default();snapshots[1]=doc.Copy();
    session=new MaterialSession(engine);
-   window=new Window{Width=Math.Min(1510,SystemParameters.WorkArea.Width),Height=Math.Min(1010,SystemParameters.WorkArea.Height),MinWidth=1040,MinHeight=690,Background=Color(bg),Foreground=Color(ink),FontFamily=owner.FontFamily,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=root};
-   if(owner.IsVisible)window.Owner=owner;
-   window.Resources.MergedDictionaries.Add(parent.Resources);
+   if(file!=null&&file.EndsWith(".arqinst"))definition=new JavaScriptSerializer().Deserialize<Instance>(ResourceText(file)).Definition;
    vertex=ShaderBox(true);fragment=ShaderBox(false);generated=ShaderBox(true);vertex.Text=engine.Vertex;
    fragment.TextChanged+=(s,e)=>{if(sync)return;string text=fragment.Text;Change(()=>doc.Draft=text==engine.Fragment?"":text,false,false);message.Text="Draft changed    ·    Ctrl+Enter to compile";};
    timer.Tick+=(s,e)=>{timer.Stop();Preview();};
-   window.Closing+=(s,e)=>{if(saved!=doc.Encode()&&MessageBox.Show(window,"Discard unsaved material changes?","Material Studio",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)e.Cancel=true;};
-   window.Closed+=(s,e)=>{closed=true;timer.Stop();session.Dispose();};
-   window.PreviewKeyDown+=(s,e)=>{
+   Layout();Refresh();Queue(1);
+  }
+  public void KeyPress(KeyEventArgs e){
     if(Keyboard.Modifiers==ModifierKeys.Control){
      if(e.Key==Key.S)Save(false,false);
      else if(e.Key==Key.Z)History(false);
@@ -122,25 +121,27 @@ partial class Studio {
      else if(e.Key==Key.Enter)Queue(1);else return;
      e.Handled=true;
     }
-   };
-   Layout();Refresh();Queue(1);
   }
-  public void Show(){window.ShowDialog();}
   Avalon.TextEditor ShaderBox(bool locked){
    var box=new Avalon.TextEditor{Background=Color(well),Foreground=Color(ink),LineNumbersForeground=Color(muted),FontFamily=new FontFamily("Consolas"),FontSize=14,Padding=Gap(8),ShowLineNumbers=true,SyntaxHighlighting=Syntax("surface.glsl"),IsReadOnly=locked};
    box.Options.HighlightCurrentLine=true;box.Options.IndentationSize=4;return box;
   }
   void Layout(){
    var e=compiler.Entry;
+   Docked(root,Block(caption,well,4));
    var top=new WrapPanel();
-   foreach(var c in new UIElement[]{Block(LabelIcon("Object",e.Title+"    /    "+e.Stage+"   #"+e.Slot+"    ",gold),panel,3),Btn("Save",()=>Save(false,false),true),Btn("Save variant…",()=>Save(true,false)),Btn("Save preset…",()=>Save(true,true)),Btn("Undo",()=>History(false)),Btn("Redo",()=>History(true)),Btn("Reset",()=>Set(compiler.Default())),Btn("A",()=>Switch(0)),Btn("B",()=>Switch(1)),Btn("Store A",()=>Store(0)),Btn("Store B",()=>Store(1)),Btn("Compile    Ctrl+Enter",()=>Queue(1),true)})top.Children.Add(c);
+   var create=Menu();MenuItem(create,"New graph",()=>owner.OpenMaterial(e,null));MenuItem(create,"New height + slope graph",()=>owner.OpenMaterial(e,null,true));
+   MenuItem(create,"Save as definition…",()=>Save(true,false,".arqdef"));
+   MenuItem(create,"Create instance…",()=>Save(true,false,".arqinst"));MenuItem(create,"Save variant…",()=>Save(true,false));MenuItem(create,"Save preset…",()=>Save(true,true));
+   top.Children.Add(Drop("Material  ▾",create));
+   top.Children.Add(Btn("+ Relief",()=>owner.OpenMaterial(e,null,true)));
+   foreach(var c in new UIElement[]{Block(LabelIcon("Object",e.Title+"    /    "+e.Stage+"   #"+e.Slot+"    ",gold),panel,3),Btn("Save",()=>Save(false,false),true),Btn("Undo",()=>History(false)),Btn("Redo",()=>History(true)),Btn("Reset",()=>Set(compiler.Default())),Btn("A",()=>Switch(0)),Btn("B",()=>Switch(1)),Btn("Store A",()=>Store(0)),Btn("Store B",()=>Store(1)),Btn("Compile    Ctrl+Enter",()=>Queue(1),true)})top.Children.Add(c);
    Docked(root,Block(top,panel,6));
    var bottom=new StackPanel();
    bottom.Children.Add(message);message.TextWrapping=TextWrapping.Wrap;message.MaxHeight=62;message.Cursor=Cursors.Hand;
    message.MouseLeftButtonUp+=(s,a)=>Jump();
    Docked(root,Block(bottom,well,6),Dock.Bottom);
-   var main=Columns(-1,5,338);root.Children.Add(main);Cell(main,workspace,0);Cell(main,Divider(),1);
-   var right=new DockPanel();Docked(right,Block(Text("Inspector    /    Material",gold),panel,8));right.Children.Add(Scroll(inspector));Cell(main,Block(right,well,4),2);
+   root.Children.Add(workspace);
    var models=Menu();
    for(int k=0;k<compiler.Archive.Models.Count;k++){
     int j=k;var m=compiler.Archive.Models[j];
@@ -148,26 +149,27 @@ partial class Studio {
    }
    Docked(workspace,Block(Row(Btn("World",()=>Shape(-3)),Btn("Sphere",()=>Shape(-1)),Btn("Cube",()=>Shape(-2)),Drop("Model  ▾",models),Btn("Orbit reset",()=>{yaw=.35;pitch=.16;Queue(1);}),Text("   Seed 1070    ·    Day 150    ·    12:00",muted,12)),well,3));
    var grid=new Grid();
-   grid.RowDefinitions.Add(new RowDefinition{Height=new GridLength(5,GridUnitType.Star),MinHeight=155});
+   grid.RowDefinitions.Add(new RowDefinition{Height=new GridLength(owner.materialSplit,GridUnitType.Star),MinHeight=155});
    grid.RowDefinitions.Add(new RowDefinition{Height=new GridLength(5)});
-   grid.RowDefinitions.Add(new RowDefinition{Height=new GridLength(4,GridUnitType.Star),MinHeight=155});
+   grid.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1-owner.materialSplit,GridUnitType.Star),MinHeight=155});
    workspace.Children.Add(grid);
    var view=new DockPanel{Background=Color(edge)};
    var stats=new StackPanel();stats.Children.Add(statsA);stats.Children.Add(statsB);Docked(view,Block(stats,well,4),Dock.Bottom);
-   view.Children.Add(image);Cell(grid,view,0);Cell(grid,Divider(true),0,1);
+   view.Children.Add(image);Cell(grid,view,0);var divider=Divider(true);Cell(grid,divider,0,1);
+   divider.DragCompleted+=(s,a)=>{owner.materialSplit=grid.RowDefinitions[0].ActualHeight/Math.Max(1,grid.ActualHeight-5);owner.SaveLayout();};
    image.MouseLeftButtonDown+=(s,a)=>{if(shape==-3)return;orbit=a.GetPosition(image);image.CaptureMouse();};
    image.MouseMove+=(s,a)=>{if(!orbit.HasValue)return;var p=a.GetPosition(image);yaw+=(p.X-orbit.Value.X)*.012;pitch=Math.Max(-1.55,Math.Min(1.55,pitch+(p.Y-orbit.Value.Y)*.012));orbit=p;if(busy)again=true;else if(!timer.IsEnabled)Queue(8);};
    image.MouseLeftButtonUp+=(s,a)=>{orbit=null;image.ReleaseMouseCapture();};
    image.LostMouseCapture+=(s,a)=>orbit=null;
    var lower=new DockPanel();Cell(grid,lower,0,2);
-   tabs=new[]{Btn("Shader Graph",()=>Page(0)),Btn("Fragment",()=>Page(1)),Btn("Vertex   ·   read only",()=>Page(2)),Btn("Generated GLSL",()=>Page(3))};
+   tabs=new[]{Btn("Graph",()=>Page(0)),Btn("GLSL  ·  Fragment",()=>Page(1)),Btn("Vertex   ·   read only",()=>Page(2)),Btn("Generated GLSL",()=>Page(3))};
    Docked(lower,Block(Row(tabs),panel,3));lower.Children.Add(lowerPanel);
    InitGraph();Page(0);
   }
   void Shape(int n){shape=n;statsA.Text=statsB.Text="";Queue(5);}
   void Page(int n){
    tab=n;owner.Active(tabs,n);lowerPanel.Children.Clear();
-   if(n==3){try{string note;generated.Text=compiler.Generate(doc,out note);}catch(Exception err){generated.Text=err.Message;}}
+   if(n==3){try{string note;generated.Text=compiler.Generate(doc,out note,doc.Draft=="");}catch(Exception err){generated.Text=err.Message;}}
    lowerPanel.Children.Add(n==0?(UIElement)graphPanel:n==1?fragment:n==2?vertex:generated);
   }
   void Jump(){
@@ -177,7 +179,7 @@ partial class Studio {
    var box=tab==1?fragment:generated;
    line=Math.Min(line,box.LineCount);box.ScrollToLine(line);box.TextArea.Caret.Line=line;box.Focus();
   }
-  void Title(){window.Title="ARQ Material Studio    /    "+(path==null?compiler.Entry.Title:Path.GetFileName(path))+(saved==doc.Encode()?"":"  *")+"    /    "+(channel==0?"A":"B")+"    /    "+(shape==-3?"World":shape==-2?"Cube":shape==-1?"Sphere":"Model #"+shape);}
+  void Title(){caption.Text="Material    /    "+(path==null?compiler.Entry.Title:Path.GetFileName(path))+(saved==doc.Encode()?"":"  *")+"    /    "+(channel==0?"A":"B")+"    /    "+(shape==-3?"World":shape==-2?"Cube":shape==-1?"Sphere":"Model #"+shape);}
   void Queue(int delay=310){
    serial++;timer.Stop();timer.Interval=TimeSpan.FromMilliseconds(delay);timer.Start();Title();
   }
@@ -198,7 +200,7 @@ partial class Studio {
    }catch(Exception e){if(!closed&&id==serial)Error(e);}
    finally{busy=false;if(again&&!closed){again=false;Queue(1);}}
   }
-  void Error(Exception err){finishSave=null;message.Text=err.Message+"    ·    Last valid preview retained";message.ToolTip=err.Message;message.Foreground=Color("#FFA496");}
+  void Error(Exception err){owner.Log("Material error: "+err.Message);finishSave=null;message.Text=err.Message+"    ·    Last valid preview retained";message.ToolTip=err.Message;message.Foreground=Color("#FFA496");}
   void Record(string before){
    if(before==doc.Encode())return;
    undo.Add(before);if(undo.Count>60)undo.RemoveAt(0);redo.Clear();Title();
@@ -208,34 +210,41 @@ partial class Studio {
    try{f();compiler.Validate(doc);Record(before);if(refresh)Refresh();if(render)Queue();else serial++;}
    catch(Exception e){doc=Look.Decode(before);Refresh();Error(e);}
   }
-  void Set(Look state){Change(()=>doc=state.Copy());}
+  void Set(Look state){Change(()=>{var next=state.Copy();if(definition!=null){next.Nodes=doc.Nodes;next.Draft=doc.Draft;}doc=next;});}
   void Store(int ch){snapshots[ch]=doc.Copy();channel=ch;Queue(5);}
   void Switch(int ch){
    if(channel==ch){Queue(1);return;}
    snapshots[channel]=doc.Copy();channel=ch;Set(snapshots[ch]);
   }
-  void History(bool forward){
+  public void History(bool forward){
    var a=forward?redo:undo;var b=forward?undo:redo;if(a.Count==0)return;
    b.Add(doc.Encode());doc=Look.Decode(a.Last());a.RemoveAt(a.Count-1);Refresh();Queue();
   }
   void Refresh(){
+   plane.IsHitTestVisible=definition==null;fragment.IsReadOnly=definition!=null;searchNode.IsEnabled=definition==null;
    sync=true;string src=doc.Draft==""?compiler.Fragment:doc.Draft;if(fragment.Text!=src)fragment.Text=src;sync=false;
    Title();Inspect();DrawGraph();if(tab==3)Page(3);
   }
-  void Save(bool another,bool preset){
+  public void Save(bool another,bool preset,string extension=null,string name=null){
    // Only persist a complete revision that has passed the Vulkan preview.
    try{
-    if(doc.Encode()!=lastGood){pendingSave=doc.Encode();finishSave=()=>Save(another,preset);message.Text="Checking material before saving…";Queue(1);return;}
+    if(extension==".arqinst"&&(path==null||!path.EndsWith(".arqdef")||saved!=doc.Encode()||owner.ReadLook(path).Encode()!=saved))throw new IOException("Save and open the parent definition first");
+    if(doc.Encode()!=lastGood){pendingSave=doc.Encode();finishSave=()=>Save(another,preset,extension,name);message.Text="Checking material before saving…";Queue(1);return;}
     string file=path,root=MaterialRoot(owner.project);
     if(another||file==null){
-     string ext=preset?".arqlook":".arqmat";
+     string ext=extension??(preset?".arqlook":".arqmat");
+     if(name!=null){if(String.IsNullOrWhiteSpace(name))throw new IOException("Enter a resource name");file=Reference(root,name.Trim()+ext,ext);}
+     else {
      var dialog=new Microsoft.Win32.SaveFileDialog{InitialDirectory=root,DefaultExt=ext,Filter="Material Studio|*"+ext};
-     if(dialog.ShowDialog(window)!=true)return;
+     if(dialog.ShowDialog(owner)!=true)return;
      file=Project.Local(root,dialog.FileName);
+     }
      if(!file.EndsWith(ext)||Path.GetDirectoryName(file)!=root||File.Exists(file))throw new IOException("Choose a new name inside the materials folder");
     }
-    SaveLook(root,file,compiler.Root,doc,saved);
-    path=file;saved=doc.Encode();Title();message.Text="Saved   /   "+file;
+    string parent=extension==".arqinst"?Path.GetFileName(path):another?null:definition;
+    SaveLook(root,file,compiler.Root,doc,another?null:saved,parent);
+    if(parent!=definition){definition=parent;selectedNode=0;undo.Clear();redo.Clear();snapshots[0]=doc.Copy();snapshots[1]=doc.Copy();}
+    path=file;saved=doc.Encode();Refresh();owner.RefreshAssets();owner.Notify("Saved "+file);message.Text="Saved   /   "+file;
    }catch(Exception e){Error(e);}
   }
  }

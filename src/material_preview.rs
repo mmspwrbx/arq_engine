@@ -54,6 +54,7 @@ impl Lab {
         sets: &[vk::DescriptorSet],
         textures: &[Image],
         samplers: &[vk::Sampler],
+        materials: *mut u8,
         wood_depth: bool,
         indirect: bool,
     ) -> bool {
@@ -92,6 +93,12 @@ impl Lab {
                 let bg = value(0., 1.)?;
                 let sun = value(0., 2.)?;
                 let haze = value(0., 1.)?;
+                // Optional for older editor clients. Validate before mutating live state.
+                let params = if line.split_whitespace().count() == 8 {
+                    None
+                } else {
+                    Some([value(0., 1.)?, value(0., 1.)?, value(0., 1.)?, value(0., 2.)?])
+                };
                 if ver != self.version {
                     let path = format!("v{ver}");
                     let mesh = fs::read(format!("{path}/mesh.bin")).map_err(|e| e.to_string())?;
@@ -168,6 +175,9 @@ impl Lab {
                     self.slot = i;
                     self.version = ver;
                 }
+                if let Some(params) = params {
+                    ptr::copy_nonoverlapping(params.as_ptr(), materials.add(i * 2048 + 16).cast(), 4);
+                }
                 let rot = Mat4::from_rotation_x(pitch) * Mat4::from_rotation_y(yaw);
                 ptr::copy_nonoverlapping(rot.to_cols_array().as_ptr(), self.transform, 16);
                 self.background = bg;
@@ -212,7 +222,7 @@ impl Lab {
     }
     pub fn finish(&self, pixels: &[u8], cpu: f64, gpu: f64, ms: f64) {
         match fs::write("frame.rgba", pixels) {
-            Ok(()) => println!("#frame {} {cpu:.4} {gpu:.4} {ms:.4}", self.version),
+            Ok(()) => println!("#frame {} {cpu:.4} {gpu:.4} {ms:.4} params1", self.version),
             Err(e) => println!("#failed {e}"),
         }
         let _ = io::stdout().flush();

@@ -72,8 +72,9 @@ partial class Studio {
   void Inspect(){
    inspector.Children.Clear();
    var e=compiler.Entry;
+   AssignmentPanel();
    var n=doc.Nodes.FirstOrDefault(x=>x.Id==selectedNode);
-   if(n!=null){
+   if(n!=null&&definition==null){
     var details=Group("Node   /   "+n.Kind);
     if(n.Kind=="Float"||n.Kind=="Color"||n.Kind=="Vector")Channels(details,n.Kind,n.V,n.Kind=="Color",n.Kind=="Float"?1:3);
     if(n.Kind=="Texture Sample"){
@@ -85,7 +86,7 @@ partial class Studio {
    }
    var surface=Group("Surface");
    surface.Children.Add(Text(compiler.Archive.Slots[doc.Slot].Name+"    →    "+e.Stage+".f.glsl",mint,13));
-   surface.Children.Add(Row(Btn("Fragment",()=>Page(1)),Btn("Vertex",()=>Page(2)),Btn("Revert code",()=>Change(()=>doc.Draft=""))));
+   surface.Children.Add(Row(Btn("Fragment",()=>Page(1)),Btn("Vertex",()=>Page(2)),Btn("Revert code",()=>{if(definition==null)Change(()=>doc.Draft="");})));
    Channels(surface,e.Label,doc.Color,true);
    Number(surface,e.Scalar,doc.Scalar,0,2,v=>doc.Scalar=v);
    surface.Children.Add(Btn("Reset surface",()=>Change(()=>{doc.Color=compiler.Default().Color;doc.Scalar=e.Default;})));

@@ -28,6 +28,22 @@ partial class Studio {
   var entries=Catalog(p);
   var app=new Application();var owner=new Studio();owner.project=p;owner.library=archive;owner.libraryPath=Path.Combine(p.Assets,"assets.vk");
 
+  owner.scenePath=p.Scene;owner.provider=p;owner.BuildShell();
+  owner.MaterialTab();
+  if(owner.activeWorkspace!=3||owner.bench==null)throw new Exception("Material workspace did not open");
+  owner.bench.CheckReopen();owner.CloseMaterial();
+  foreach(var item in new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Sources>(ResourceText(Project.Local(MaterialRoot(p),"sources.json"))).Imported){
+   owner.Imported(item);
+   if(owner.bench!=null||owner.materialDetails.Children.Count!=1)throw new Exception("Expected a read-only import");
+   Console.WriteLine("Read-only import verified: "+item.Title);owner.CloseMaterial();
+  }
+  var quick=new Compiler(p,archive,entries.First());
+  var test=new Bench(owner,quick,quick.Default(),null);
+  test.TestResources();
+  if(Environment.GetEnvironmentVariable("ARQ_TEST_EDIT")=="1"){
+   var variant=Directory.GetFiles(MaterialRoot(p),"*.arqmat").Select(x=>ResolveLook(MaterialRoot(p),x)).First(x=>x.Slot==quick.Entry.Slot);
+   for(int i=0;i<5;i++)Bench.TestHistory(owner,quick,variant).Dispose();return;
+  }
   foreach(string file in Directory.GetFiles(MaterialRoot(p),"*.arqmat").OrderBy(x=>x)){
    var b=Look.Decode(File.ReadAllText(file));
    var e=entries.Single(v=>v.Slot==b.Slot);
@@ -45,6 +61,12 @@ partial class Studio {
     var result=session.Render(b,-3,0,0,5);Shot(name+"-B",result);
     if(File.ReadAllBytes(Kit+"/"+name+"-A.png").SequenceEqual(File.ReadAllBytes(Kit+"/"+name+"-B.png")))throw new Exception("No change in rendered variant");
     if(e==entries[0]){
+     var tweaked=b.Copy();tweaked.Scalar=.64;
+     int programs=Directory.GetDirectories(c.Root,"v*").Length;
+     Shot("parameter",session.Render(tweaked,-3,0,0,1));
+     if(programs!=Directory.GetDirectories(c.Root,"v*").Length||File.ReadAllBytes(Kit+"/parameter.png").SequenceEqual(File.ReadAllBytes(Kit+"/"+name+"-B.png")))throw new Exception("Uniform update");
+     Console.WriteLine("Parameter changed frame without recompiling");
+     session.Render(b,-3,0,0,1);
      Bench.ExerciseUI(owner,c,b,baseShot,result);
      Rejected(()=>SpirvInterface.Check(c.Source("f.spv"),c.Source("v.spv")),"SPIR-V stage");
     }
@@ -101,7 +123,7 @@ partial class Studio {
   int acc=add("Texture Sample",new[]{leaf("UV")});
   foreach(string kind in new[]{"Wind","Normal","Vector","World Position","Color","Surface"})
    acc=add("Add",new[]{acc,leaf(kind)});
-  int noise=add("Noise",new[]{acc});
+  int noise=add("Relief",new[]{add("Noise",new[]{acc}),leaf("Slope")});
   int output=add("Color Ramp",new[]{noise,acc,leaf("Color")});
   foreach(string kind in new[]{"Slope","Height","Time","Season","Snow","Float"}){
    int value=add("Clamp",new[]{leaf(kind)});
@@ -111,15 +133,45 @@ partial class Studio {
   c.Compile(graph,-3,5000);Console.WriteLine("All node kinds compiled");return graph;
  }
  sealed partial class Bench {
-  public static void ExerciseUI(Studio owner,Compiler c,Look b,Snapshot a,Snapshot result){
+  public void CheckReopen(){
+   timer.Stop();string file;
+   if(Bindings(MaterialRoot(owner.project)).Slots.TryGetValue(doc.Slot.ToString(),out file)){
+    if(Path.GetFileName(path)!=file||doc.Encode()!=owner.ReadLook(path).Encode())throw new Exception("Reopened wrong assignment");
+    if(file.EndsWith(".arqinst")&&(!fragment.IsReadOnly||plane.IsHitTestVisible))throw new Exception("Parent graph editable in instance");
+   }
+   var snapshot=doc.Encode();Page(1);owner.Workspace(0);owner.MaterialTab();
+   if(owner.bench!=this||tab!=1||snapshot!=doc.Encode())throw new Exception("Lost workspace draft");
+   Console.WriteLine("Reopened "+(file??"original")+" / slot "+doc.Slot+" / scalar "+doc.Scalar+" / nodes "+doc.Nodes.Count);
+  }
+  public void TestResources(){
+   Terrain();timer.Stop();string expected=doc.Encode();
+   Switch(0);Switch(1);timer.Stop();
+   if(expected!=doc.Encode())throw new Exception("A/B roundtrip: "+message.Text+" / "+doc.Encode());
+   var dir=compiler.Root;
+   SaveLook(dir,Path.Combine(dir,"test.arqdef"),dir,doc,null);
+   doc.Color[0]=.89;
+   SaveLook(dir,Path.Combine(dir,"test.arqinst"),dir,doc,null,"test.arqdef");
+   if(ResolveLook(dir,"test.arqinst").Encode()!=doc.Encode()||ResolveLook(dir,"test.arqdef").Encode()!=expected)throw new Exception("Instance sharing");
+   Bind(dir,dir,doc.Slot,"test.arqinst");
+   if(Bindings(dir).Slots[doc.Slot.ToString()]!="test.arqinst")throw new Exception("Assignment");
+   Rejected(()=>Bind(dir,dir,doc.Slot,"../test.arqinst"),"outside project");
+   Bind(dir,dir,doc.Slot,null);if(Bindings(dir).Slots.Count!=0)throw new Exception("Restore");
+   Dispose();Console.WriteLine("Graph, definition, instance, assignment and restore OK");
+  }
+  public static Bench TestHistory(Studio owner,Compiler c,Look b){
    var view=new Bench(owner,c,b.Copy(),null);
    view.timer.Stop();
    var before=view.doc.Encode();view.Change(()=>view.doc.Sun=.4);view.History(false);
+   GC.Collect();GC.WaitForPendingFinalizers();
    if(view.doc.Encode()!=before)throw new Exception("Undo failed");
    view.History(true);if(view.doc.Sun!=.4)throw new Exception("Redo failed");
    view.History(false);view.Switch(0);view.Switch(1);
    if(view.doc.Encode()!=before)throw new Exception("A/B changed resource");
    view.timer.Stop();
+   return view;
+  }
+  public static void ExerciseUI(Studio owner,Compiler c,Look b,Snapshot a,Snapshot result){
+   var view=TestHistory(owner,c,b);
    view.image.Source=result.Image;view.statsA.Text="A     "+a.Info;view.statsB.Text="B     "+result.Info;
    view.message.Text="Vulkan    /    World    /    "+result.Info;view.statsB.Foreground=Color(mint);
    var panel=view.root;panel.Background=Color(bg);

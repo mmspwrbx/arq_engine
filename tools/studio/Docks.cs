@@ -26,7 +26,8 @@ partial class Studio{
  static string layoutPath {get{return Path.Combine(Kit,"layout.txt");}}
  void ReadLayout(){
   if(!File.Exists(layoutPath))return;
-  var data=File.ReadAllText(layoutPath).Split(' ');if(data.Length!=9)return;
+  var data=File.ReadAllText(layoutPath).Split(' ');if(data.Length!=9&&data.Length!=10)return;
+  double fraction;if(data.Length==10&&double.TryParse(data[9],out fraction)&&fraction>=.12&&fraction<=.88)materialSplit=fraction;
   var values=new double[9];
   for(int i=0;i<9;i++)if(!double.TryParse(data[i],out values[i])||double.IsNaN(values[i])||double.IsInfinity(values[i]))return;
   var order=values.Take(3).Select(v=>(int)v).ToArray();
@@ -39,7 +40,7 @@ partial class Studio{
   leftWidth=layout.ColumnDefinitions[0].ActualWidth;rightWidth=layout.ColumnDefinitions[4].ActualWidth;
   split=sidebar.RowDefinitions[0].ActualHeight/Math.Max(1,sidebar.ActualHeight-6);
   if(work.RowDefinitions[2].ActualHeight>0)lowerHeight=work.RowDefinitions[2].ActualHeight;
-  File.WriteAllText(layoutPath,String.Join(" ",slots)+" "+String.Join(" ",new[]{leftWidth,rightWidth,split,lowerHeight,lowerTab,gray?1:0}));
+  File.WriteAllText(layoutPath,String.Join(" ",slots)+" "+String.Join(" ",new[]{leftWidth,rightWidth,split,lowerHeight,lowerTab,gray?1:0,materialSplit}));
  }
  void Sizes(){
   var cols=layout.ColumnDefinitions;
