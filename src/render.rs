@@ -724,6 +724,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let grade = r.u() as usize;
     let _ = r.v();
     let _ = r.v();
+    #[cfg(feature="editor")]
+    let dock=editor::bridge::parent();
     let mut terrain = world::World::<G>::new(seed);
     let (mut home, mut ori) = G::start(&terrain, tag);
     if let Some(site) = param("site=").filter(|i| (0.0..G::SITES as f64).contains(i)) {
@@ -888,11 +890,13 @@ pub unsafe fn run<G: Project>(config: Launch) {
         settings[7] = 0
     }
     #[cfg(feature = "editor")]
-    if G::EDITOR {
+    if G::EDITOR || dock.is_some() {
         (w, h) = (1600, 900);
         settings[0] = 0;
     }
     if manual || present {
+        #[cfg(feature="editor")]
+        let smoke=smoke||dock.is_some();
         let (inst, window) = platform::open(
             &title,
             w,
@@ -903,6 +907,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 || args.iter().any(|a| a == "travel_test"),
         );
         hwnd = window;
+        #[cfg(feature="editor")]
+        if let Some(parent)=dock {editor::bridge::attach(hwnd,parent);(w,h)=platform::extent(hwnd);}
         if settings[0] != 0 {
             platform::window(hwnd, true, (w, h));
             (w, h) = platform::extent(hwnd)
@@ -1133,6 +1139,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
         true,
     );
     let p = g.map(stage);
+    #[cfg(feature="editor")]
+    let mut studio=dock.map(|p0|editor::runtime::Preview::new(&mut g,stage,p,p0));
+    #[cfg(feature="editor")]
+    let show_ui=show_ui && studio.is_none();
     let mut canvas = show_ui.then(|| canvas::Canvas::new(&mut g, &content, stage, p));
     let mut off = 0;
     g.begin();
@@ -1808,6 +1818,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
         library.len(),
         starting.elapsed().as_secs_f64() * 1000. - load_ms
     );
+    #[cfg(feature="editor")]
+    if let Some(host)=studio.as_mut(){host.start(home,ori);println!("#materials {}",names.join("\t"));}
     let mut pos = home;
     let mut ang = ori;
     let mut sky_state = sky::Sky::new(G::ENVIRONMENT);
@@ -2534,6 +2546,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     ptr::copy_nonoverlapping(light.to_array().as_ptr(), base.add(224).cast(), 4);
                 }
             }
+        }
+        #[cfg(feature="editor")]
+        if let Some(host)=studio.as_mut(){
+            if !host.frame(hwnd,dt,display,&mut sky_state,&mut pos,&mut ang,home,ori){break}
         }
         let inv = Mat4::from_translation(pos) * Mat4::from_euler(EulerRot::YXZ, ang.y, ang.x, 0.);
         let view = inv.inverse();
@@ -3274,6 +3290,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
             render(-1, false);
             full(sky);
             draw_skin(-1);
+            #[cfg(feature="editor")]
+            if let Some(host)=&mut studio{host.draw(&g,proj*view,w,h);}
             d.cmd_end_rendering(c);
             stamp(2);
             let copy = |a: Image, b: Image, aspect| {
@@ -3545,6 +3563,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
         if let Some(canvas) = &canvas {
             canvas.draw(&g, target)
         }
+        #[cfg(feature="editor")]
+        if let Some(host)=&studio{host.canvas.draw(&g,target)}
         stamp(4);
         let take = sequence && frame >= 0
             || ui_test && matches!(frame, 28 | 62 | 88 | 137 | 166 | 178)
@@ -3805,6 +3825,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
         drop(enc.stdin.take());
         assert!(enc.wait().unwrap().success())
     }
+    #[cfg(feature="editor")]
+    if let Some(host)=studio{host.release(&d);}
     if let Some(c) = canvas {
         d.device_wait_idle().unwrap();
         c.release(&d)

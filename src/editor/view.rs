@@ -28,6 +28,7 @@ pub fn rounded(c: &mut Canvas, [x, y, w, h]: Rect, r: f32, col: Color) {
 pub fn inside([x, y, w, h]: Rect, p: Vec2) -> bool {
     p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
 }
+#[derive(Clone, Copy)]
 pub struct Camera {
     pub eye: Vec3,
     pub yaw: f32,

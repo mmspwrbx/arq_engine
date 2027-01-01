@@ -1,0 +1,32 @@
+param([switch]$Run,[switch]$ShellOnly)
+$ErrorActionPreference='Stop'
+$root=(Resolve-Path "$PSScriptRoot/..").Path
+$out="$root/target/editor-project-system"
+New-Item -ItemType Directory -Force "$out/content/spv" | Out-Null
+if(!$ShellOnly){
+ & "$PSScriptRoot/cargo.ps1" -root $root -command @('build','--features','editor','--bin','arq-editor')
+ Copy-Item "$root/target/release/arq-editor.exe" "$out/ARQ.Host.exe"
+ Copy-Item "$root/shaders/editor/*.spv" "$out/content/spv"
+ & "$out/ARQ.Host.exe" --build-assets
+ if($LASTEXITCODE){throw 'Asset build failed'}
+}
+$package="$out/AvalonEdit.nupkg"
+if(!(Test-Path -LiteralPath $package)){
+ Invoke-WebRequest -UseBasicParsing -Uri 'https://api.nuget.org/v3-flatcontainer/avalonedit/6.3.1.120/avalonedit.6.3.1.120.nupkg' -OutFile $package
+}
+if((Get-FileHash $package).Hash -ne '8AC3E5AA2BB6178D92CBE72C7900A683FAB0AEE66A8EAFA481611C444DBEE3E3'){throw 'AvalonEdit checksum mismatch'}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$pkg=[IO.Compression.ZipFile]::OpenRead($package)
+try {
+ [IO.Compression.ZipFileExtensions]::ExtractToFile($pkg.GetEntry('lib/net462/ICSharpCode.AvalonEdit.dll'),"$out/ICSharpCode.AvalonEdit.dll",$true)
+}finally{$pkg.Dispose()}
+$fx="$env:windir/Microsoft.NET/Framework64/v4.0.30319"
+$refs=@('System.Web.Extensions','System.Windows.Forms','System.Drawing','System.Xaml','System.Xml','System.Core','System')|ForEach-Object {"/r:$fx/$_.dll"}
+$refs+=@('PresentationCore','PresentationFramework','WindowsBase','WindowsFormsIntegration')|ForEach-Object {"/r:$fx/WPF/$_.dll"}
+$refs+=Get-ChildItem "$PSScriptRoot/studio/icons/*.svg","$PSScriptRoot/studio/ARQ.svg" | ForEach-Object {"/resource:$($_.FullName),$($_.Name)"}
+Copy-Item "$PSScriptRoot/studio/icons/LICENSE.txt" "$out/Godot-LICENSE.txt"
+Copy-Item "$PSScriptRoot/studio/AvalonEdit-LICENSE.txt" "$out/"
+$src=(Get-ChildItem "$PSScriptRoot/studio/*.cs").FullName
+& "$fx/csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /utf8output "/win32manifest:$PSScriptRoot/studio/app.manifest" "/out:$out/ARQ Editor.exe" "/r:$out/ICSharpCode.AvalonEdit.dll" @refs @src
+if($LASTEXITCODE){throw 'Studio compilation failed'}
+if($Run){ & "$out/ARQ Editor.exe" }

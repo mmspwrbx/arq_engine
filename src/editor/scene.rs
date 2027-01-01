@@ -143,14 +143,25 @@ impl Object {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
+    pub profile: Profile,
     pub seed: i32,
     pub relief: u32,
     pub next: Key,
     pub items: BTreeMap<Key, Object>,
 }
+/// A single root component, independent of streamed instances.
+#[derive(Clone, Copy, PartialEq, Debug, Component)]
+pub struct Profile(pub [i32; 7]); // kind, density %, far m, biome, hour x10, day, weather
+impl Profile {
+    pub const SAMPLE: Self = Self([2, 100, 3650, 0, 120, 104, 0]);
+}
+#[derive(Component)]
+struct Generation(i32, u32);
+const ROOT: StableId = StableId(u64::MAX);
 impl Scene {
     pub fn demo() -> Self {
         let mut s = Scene {
+            profile: Profile::SAMPLE,
             seed: 1070,
             relief: 72,
             next: 1,
@@ -235,6 +246,17 @@ impl Scene {
         root
     }
     fn validate(&self) -> Result {
+        let [kind, density, far, biome, hour, day, weather] = self.profile.0;
+        if !(0..=2).contains(&kind)
+            || !(0..=100).contains(&density)
+            || !(1000..=3650).contains(&far)
+            || !(0..=3).contains(&biome)
+            || !(0..=239).contains(&hour)
+            || !(0..=365).contains(&day)
+            || !(0..=14).contains(&weather)
+        {
+            return Err("World setting out of range".into());
+        }
         if self.items.len() > LIMIT
             || self.relief > 150
             || self.next == 0
@@ -278,8 +300,11 @@ impl Scene {
             "ARQ-PREFAB\t1\n".into()
         } else {
             format!(
-                "ARQ-SCENE\t1\t{}\t{}\t{}\n",
-                self.seed, self.relief, self.next
+                "ARQ-SCENE\t2\t{}\t{}\t{}\t{}\n",
+                self.seed,
+                self.relief,
+                self.next,
+                self.profile.0.map(|x| x.to_string()).join(" ")
             )
         };
         for (k, o) in &self.items {
@@ -308,8 +333,25 @@ impl Scene {
         let bad = "Invalid or incompatible document";
         let mut lines = t.lines();
         let header: Vec<_> = lines.next().ok_or(bad)?.split('\t').collect();
+        let mut profile = Profile::SAMPLE;
         let (seed, relief, next) = match &header[..] {
             ["ARQ-PREFAB", "1"] if prefab => (0, 0, 1),
+            ["ARQ-SCENE", "2", a, b, c, config] if !prefab => {
+                profile = Profile(
+                    config
+                        .split_whitespace()
+                        .map(str::parse)
+                        .collect::<std::result::Result<Vec<i32>, _>>()
+                        .map_err(|_| bad)?
+                        .try_into()
+                        .map_err(|_| bad)?,
+                );
+                (
+                    a.parse().map_err(|_| bad)?,
+                    b.parse().map_err(|_| bad)?,
+                    c.parse().map_err(|_| bad)?,
+                )
+            }
             ["ARQ-SCENE", "1", a, b, c] if !prefab => (
                 a.parse().map_err(|_| bad)?,
                 b.parse().map_err(|_| bad)?,
@@ -318,6 +360,7 @@ impl Scene {
             _ => return Err(bad.into()),
         };
         let mut s = Scene {
+            profile,
             seed,
             relief,
             next,
@@ -416,6 +459,21 @@ fn animate(mut q: Query<(&mut Transform, &Spin)>, dt: Res<Delta>) {
     }
 }
 fn apply(sim: &mut Simulation, before: &Scene, after: &Scene) {
+    if let Some(e) = sim.resolve(ROOT) {
+        sim.world
+            .commands()
+            .entity(e)
+            .insert((after.profile, Generation(after.seed, after.relief)));
+    } else {
+        let bundle = (after.profile, Generation(after.seed, after.relief));
+        queue_spawn(
+            &mut sim.world.commands(),
+            ROOT,
+            Lifetime::Persistent,
+            None,
+            move || bundle,
+        );
+    }
     for k in before.items.keys() {
         if !after.items.contains_key(k) {
             let e = sim.resolve(StableId(*k)).unwrap();
@@ -515,7 +573,10 @@ impl Document {
     pub fn snapshot(&mut self) -> Scene {
         let playing = self.play.is_some();
         let sim = self.play.as_mut().unwrap_or(&mut self.sim);
+        let root = sim.resolve(ROOT).unwrap();
         let w = &mut sim.world;
+        let profile = *w.get::<Profile>(root).unwrap();
+        let &Generation(seed, relief) = w.get(root).unwrap();
         let mut q = w.query::<(
             &StableId,
             &Transform,
@@ -549,8 +610,9 @@ impl Document {
                 )
             })
             .collect();
-        let (seed, relief, next) = self.settings;
+        let next = self.settings.2;
         Scene {
+            profile,
             seed,
             relief,
             next,
@@ -620,7 +682,7 @@ mod tests {
         assert_ne!(old, d.sim.resolve(StableId(3)).unwrap());
         assert_eq!(survivor, d.sim.resolve(StableId(1)));
         d.history(true);
-        assert_eq!(d.sim.diagnostics().entities, 9)
+        assert_eq!(d.sim.diagnostics().entities, 10)
     }
     #[test]
     fn component_edits_and_drag_are_reversible() {
@@ -673,7 +735,7 @@ mod tests {
         }
         let text = s.encode(false);
         for bad in [
-            text.replace("ARQ-SCENE\t1", "ARQ-SCENE\t2"),
+            text.replace("ARQ-SCENE\t2", "ARQ-SCENE\t99"),
             text.replace("Cabin", "missing"),
             text.replace("0 0 0", "NaN 0 0"),
             text.replace("0 0 0", "0 -inf 0"),

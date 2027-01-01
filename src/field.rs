@@ -478,6 +478,16 @@ impl<B: Biome> World<B> {
             weather.x *= 1. - peat;
         }
         y = B::finish_surface(self, x, z, self.carve(channel, y, grit));
+        #[cfg(feature = "editor")]
+        if let Some(&[relief, _, _, biome]) = crate::editor::PROFILE.get() {
+            y *= relief as f32 / 100.;
+            match biome {
+                1 => weather.x = 1.,
+                2 => weather.x = 0.,
+                3 => weather.y = 1.,
+                _ => {}
+            }
+        }
         let mut alpine = f32::max(
             smoothstep(
                 31. + 31. * plains + 12. * wheat + relief * (17. + meadow * 16.),

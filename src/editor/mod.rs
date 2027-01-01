@@ -3,6 +3,8 @@
 use super::*;
 use std::path::Path;
 mod assets;
+pub(super) mod bridge;
+pub(super) mod runtime;
 mod scene;
 mod ui;
 mod view;
@@ -44,7 +46,42 @@ impl Project for Highlands {
         Self::start(w, "")
     }
 }
+pub(crate) use runtime::PROFILE;
+/// Called by a trusted project's optional preview-target main. Only an
+/// explicit project adapter may supply a matching Vulkan package.
+pub unsafe fn preview<G: Project>() {
+    let values = std::env::var("ARQ_STUDIO_WORLD").unwrap();
+    let s = scene::Scene::parse(&(values + "\n"), false).unwrap();
+    let [_, density, far, biome, hour, day, weather] = s.profile.0;
+    PROFILE.set([s.relief as i32, density, far, biome]).unwrap();
+    let content = std::path::PathBuf::from(std::env::var_os("ARQ_STUDIO_ASSETS").unwrap());
+    let tag = match std::env::args().nth(1).as_deref() {
+        Some("lake") => "lake",
+        Some("ridge") => "ridge",
+        _ => "forest",
+    };
+    let args = vec![
+        "play".into(),
+        "flightcam".into(),
+        "silent".into(),
+        "normal_priority".into(),
+        format!("day={day}"),
+        format!("hour={}", hour as f32 / 10.),
+        format!("weather={weather}"),
+    ];
+    run::<G>(Launch {
+        content,
+        output: std::env::current_dir().unwrap(),
+        args,
+        tag,
+        seed: s.seed,
+    })
+}
 pub fn launch() {
+    if std::env::args().any(|a| a == "--document") {
+        bridge::service();
+        return;
+    }
     let exe = std::env::current_exe().unwrap();
     let root = exe.parent().unwrap();
     let content = root.join("content");
@@ -122,6 +159,7 @@ pub(super) unsafe fn session(
         .unwrap();
     let pipeline = make_pipeline(&dir.join("spv"), &d, layout, "preview", false, false);
     let mut app = ui::App::new(out, demo, reopen);
+    let mut embedded = bridge::parent().map(|p| (p, bridge::Studio::new()));
     let mut last = Instant::now();
     let mut targets: Option<[Image; 3]> = None;
     let mut frame = 0;
@@ -129,9 +167,14 @@ pub(super) unsafe fn session(
     loop {
         let text = match platform::editor_input() {
             Some(t) => t,
-            None if capture || app.discard_on_close(hwnd) => break,
+            None if embedded.is_some() || capture || app.discard_on_close(hwnd) => break,
             None => continue,
         };
+        if let Some((parent, studio)) = &mut embedded {
+            if !bridge::fit(hwnd, *parent) || !studio.read() {
+                break;
+            }
+        }
         let size = platform::extent(hwnd);
         if size.0 == 0 || size.1 == 0 {
             std::thread::sleep(std::time::Duration::from_millis(40));
@@ -181,9 +224,33 @@ pub(super) unsafe fn session(
         } else {
             ui::Input::poll(hwnd, text)
         };
-        let panel = app.draw(&mut canvas, input, dt, &models, &landscape.0);
-        let state = app.doc.snapshot();
-        if settings != Some((state.seed, state.relief)) {
+        let (panel, state) = if let Some((_, studio)) = &mut embedded {
+            if studio.reset {
+                studio.camera = Default::default();
+                studio.reset = false;
+            }
+            studio.paint(&mut canvas, hwnd, dt, &models, &landscape.0, false);
+            app.cam = studio.camera;
+            app.grid = false;
+            app.doc.selected = studio.selected;
+            (
+                ui::Panel {
+                    area: [0., 0., canvas.width, 720.],
+                    cards: vec![],
+                },
+                studio.scene.clone(),
+            )
+        } else {
+            (
+                app.draw(&mut canvas, input, dt, &models, &landscape.0),
+                app.doc.snapshot(),
+            )
+        };
+        let empty = state.profile.0[0] != 2;
+        if empty {
+            landscape.0.clear();
+            settings = None;
+        } else if settings != Some((state.seed, state.relief)) {
             settings = Some((state.seed, state.relief));
             landscape = assets::landscape(state.seed, state.relief);
             let len = landscape.0.len();
@@ -213,7 +280,11 @@ pub(super) unsafe fn session(
             L::COLOR_ATTACHMENT_OPTIMAL,
             vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: [0.53, 0.79, 0.96, 1.],
+                    float32: if empty {
+                        [0.028, 0.034, 0.044, 1.]
+                    } else {
+                        [0.53, 0.79, 0.96, 1.]
+                    },
                 },
             },
         );
@@ -294,7 +365,7 @@ pub(super) unsafe fn session(
             )
         };
         for (&k, o) in &state.items {
-            if o.pos.y.abs() < 0.015 && o.pos.length() < 5.5 {
+            if !empty && o.pos.y.abs() < 0.015 && o.pos.length() < 5.5 {
                 draw(o.model, instance(o.matrix(), Vec3::ONE, 2.))
             }
             draw(

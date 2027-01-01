@@ -217,6 +217,12 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
         for v in objects {
             let item = v.id;
             let p = v.pos;
+            #[cfg(feature = "editor")]
+            if let Some(&[_, density, _, _]) = crate::editor::PROFILE.get() {
+                if item < 10 && hash((p.x * 32.) as i32, w.seed, (p.z * 32.) as i32) % 100 >= density as u32 {
+                    continue;
+                }
+            }
             let local = Vec2::new(p.x, p.z) - origin;
             if near {
                 if let Some((axes, peak)) = Bm::drift_shape(&v) {
@@ -729,6 +735,8 @@ impl Stream {
             self.last = cell;
             let mut order = Vec::with_capacity(COUNT);
             for (level, side, reach) in [(0u8, 32, 165.), (1, 256, 968.), (2, 512, 3650.)] {
+                #[cfg(feature = "editor")]
+                let reach = crate::editor::PROFILE.get().map_or(reach, |p| f32::min(reach, p[2] as f32));
                 let n = (reach / side as f32) as i32 + 1;
                 let x = (p.x / side as f32).floor() as i32;
                 let z = (p.y / side as f32).floor() as i32;
