@@ -68,7 +68,7 @@ pub(super) struct Meshes {
     tex: Image,
     ready: bool,
     sampler: vk::Sampler,
-    nearest: vk::Sampler,
+    shadow_sampler: vk::Sampler,
     set: vk::DescriptorSet,
     pool: vk::DescriptorPool,
     sl: vk::DescriptorSetLayout,
@@ -78,9 +78,27 @@ pub(super) struct Meshes {
     instances: vk::Buffer,
     ptr: *mut [f32; 16],
     draws: Vec<(usize, usize, usize, u32, u32)>,
+    lods: std::collections::BTreeMap<u64, usize>,
     time: [f32; 2],
     light: [Vec4; 2],
 }
+// Allow a little camera motion near a threshold without repeatedly
+// removing small trim from both the colour and shadow passes.
+fn detail_level(px: f32, previous: Option<usize>) -> usize {
+    let threshold = |level, base| match previous {
+        Some(old) if old <= level => base * 0.90,
+        Some(_) => base * 1.10,
+        None => base,
+    };
+    if px > threshold(0, 17.) {
+        0
+    } else if px > threshold(1, 7.) {
+        1
+    } else {
+        2
+    }
+}
+
 impl Meshes {
     pub unsafe fn new(
         g: &mut Gpu,
@@ -127,8 +145,15 @@ impl Meshes {
                 None,
             )
             .unwrap();
-        let nearest = d
-            .create_sampler(&vk::SamplerCreateInfo::default(), None)
+        let shadow_sampler = d
+            .create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .min_filter(vk::Filter::LINEAR)
+                    .mag_filter(vk::Filter::LINEAR)
+                    .compare_enable(true)
+                    .compare_op(vk::CompareOp::LESS_OR_EQUAL),
+                None,
+            )
             .unwrap();
         let uniform = vk::DescriptorType::UNIFORM_BUFFER;
         let sl = d
@@ -147,7 +172,7 @@ impl Meshes {
                         .binding(2)
                         .descriptor_type(uniform)
                         .descriptor_count(1)
-                        .stage_flags(Stage::FRAGMENT),
+                        .stage_flags(Stage::VERTEX | Stage::FRAGMENT),
                 ]),
                 None,
             )
@@ -192,14 +217,14 @@ impl Meshes {
                     .image_info(&[vk::DescriptorImageInfo::default()
                         .image_view(depth.view)
                         .image_layout(L::SHADER_READ_ONLY_OPTIMAL)
-                        .sampler(nearest)]),
+                        .sampler(shadow_sampler)]),
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
                     .dst_binding(2)
                     .descriptor_type(uniform)
                     .buffer_info(&[vk::DescriptorBufferInfo::default()
                         .buffer(camera)
-                        .range(384)]),
+                        .range(crate::lighting::CAM_BYTES)]),
             ],
             &[],
         );
@@ -234,7 +259,7 @@ impl Meshes {
             tex,
             ready: false,
             sampler,
-            nearest,
+            shadow_sampler,
             set,
             pool,
             sl,
@@ -244,6 +269,7 @@ impl Meshes {
             instances,
             ptr: g.map(instances).cast(),
             draws: vec![],
+            lods: Default::default(),
             time: [0.; 2],
             light: [Vec4::ZERO; 2],
         }
@@ -370,6 +396,7 @@ impl Meshes {
         } else if let Ok(job) = self.rx.try_recv() {
             self.upload(g, job)
         }
+        let previous = std::mem::take(&mut self.lods);
         let mut batches = std::collections::BTreeMap::new();
         for l in plans.iter().flat_map(|s| &s.lots) {
             let id = l.model;
@@ -382,13 +409,8 @@ impl Meshes {
                 continue;
             }
             let px = pixels / dist.max(1.);
-            let lod = if px > 17. {
-                0
-            } else if px > 7. {
-                1
-            } else {
-                2
-            };
+            let lod = detail_level(px, previous.get(&l.id).copied());
+            self.lods.insert(l.id, lod);
             let base = Mat4::from_translation(l.pos) * Mat4::from_rotation_y(l.yaw);
             for (j, p) in parts.iter().enumerate() {
                 if p.n[lod] == 0 {
@@ -436,7 +458,7 @@ impl Meshes {
             vp.y_axis,
             vp.z_axis,
             vp.w_axis,
-            eye.extend(0.),
+            eye.extend(if shadow { 1. } else { 0. }),
             self.light[0],
             self.light[1],
         ];
@@ -477,6 +499,25 @@ impl Meshes {
         d.destroy_descriptor_pool(self.pool, None);
         d.destroy_descriptor_set_layout(self.sl, None);
         d.destroy_sampler(self.sampler, None);
-        d.destroy_sampler(self.nearest, None);
+        d.destroy_sampler(self.shadow_sampler, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detail_level;
+
+    #[test]
+    fn small_camera_motion_keeps_trim_stable() {
+        for (limit, near) in [(17., 0), (7., 1)] {
+            assert_eq!(detail_level(limit * 1.01, None), near);
+            assert_eq!(detail_level(limit * 0.99, None), near + 1);
+            assert_eq!(detail_level(limit * 0.95, Some(near)), near);
+            assert_eq!(detail_level(limit * 1.05, Some(near + 1)), near + 1);
+            assert_eq!(detail_level(limit * 0.85, Some(near)), near + 1);
+            assert_eq!(detail_level(limit * 1.15, Some(near + 1)), near);
+        }
+        assert_eq!(detail_level(60., Some(2)), 0);
+        assert_eq!(detail_level(2., Some(0)), 2);
     }
 }

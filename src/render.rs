@@ -464,6 +464,14 @@ unsafe fn build_pipeline(
             offset: 60,
         });
     }
+    if name == "static_mesh" {
+        attrs.push(vk::VertexInputAttributeDescription {
+            location: 10,
+            binding: 0,
+            format: F::R8G8B8A8_UNORM,
+            offset: 60,
+        });
+    }
     let mut vi = vk::PipelineVertexInputStateCreateInfo::default();
     if !full {
         vi = vi
