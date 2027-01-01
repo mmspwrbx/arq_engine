@@ -152,11 +152,11 @@ partial class Studio{
   if(objects.Length==0){Notify("Add at least one mesh to this location.");return;}
   if(!File.Exists(provider.Binary(provider.Preview))){var page=location;Build("build",provider,true,()=>{if(page==location)Survey();});return;}
   End(survey);survey=null;
-  var dir=Path.Combine(Kit,"placement");Directory.CreateDirectory(dir);
+  var dir=Path.Combine(StateDir,"placement");Directory.CreateDirectory(dir);
   var file=Path.Combine(dir,"draft-"+Process.GetCurrentProcess().Id+".location");
   string snapshot=String.Join(" ",location.Rules)+"\n"+current.Replace('\x1e','\n');
   File.WriteAllText(file,snapshot,Utf);
-  var info=Setup(provider.Binary(provider.Preview),"--sites "+seed,Kit,Kit);
+  var info=Setup(provider.Binary(provider.Preview),"--sites "+seed,StateDir,StateDir);
   info.EnvironmentVariables["ARQ_STUDIO_ASSETS"]=provider.Assets;
   info.EnvironmentVariables["ARQ_LOCATION_DRAFT"]=file;
   Notify("Checking terrain   /   seed "+seed);

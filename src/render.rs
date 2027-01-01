@@ -1166,6 +1166,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     };
     let scripted = args.iter().any(|a| a == "game");
     let mut playable = (scripted
+        || ui_test && std::env::var_os("ARQ_TEST_OUTPUT").is_some()
         || manual
             && !smoke
             && !args

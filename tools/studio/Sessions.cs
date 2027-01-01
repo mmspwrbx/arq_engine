@@ -47,7 +47,7 @@ partial class Studio{
     location=page;page.Rules=ReadRules(file,create);page.SavedRules=String.Join(" ",page.Rules);
    }
    scenes.Add(page);
-   page.Host=Spawn(Setup(Host,"--document",Kit,Kit),msg=>{
+   page.Host=Spawn(Setup(Host,"--document",StateDir,StateDir),msg=>{
     if(!scenes.Contains(page))return;
     if(msg=="saved"){page.Sync=true;if(page.PendingRules!=null){page.SavedRules=page.PendingRules;page.PendingRules=null;if(page.Host==doc)Notify("Saved   /   "+Path.GetFileName(file));}return;}
     if(msg=="assets"){RefreshAssets();return;}

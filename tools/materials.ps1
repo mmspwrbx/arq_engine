@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][string]$Root)
 $ErrorActionPreference='Stop'
-$out="$PSScriptRoot/../target/material-studio-phase2"
+$out="$PSScriptRoot/../target/materials"
 New-Item -ItemType Directory -Force $out | Out-Null
 $fx="$env:windir/Microsoft.NET/Framework64/v4.0.30319"
 $src='ProjectCore','MaterialArchive','MaterialGraph','MaterialCompiler','MaterialResources','SpirvInterface' | ForEach-Object {(Resolve-Path "$PSScriptRoot/studio/$_.cs").Path}

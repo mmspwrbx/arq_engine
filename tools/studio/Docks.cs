@@ -23,7 +23,7 @@ partial class Studio{
  int[] slots={0,1,2};
  string[] locations={"Upper left","Lower left","Right"};
  double leftWidth=270,rightWidth=318,split=.48,lowerHeight=175;
- static string layoutPath {get{return Path.Combine(Kit,"layout.txt");}}
+ static string layoutPath {get{return Path.Combine(StateDir,"layout.txt");}}
  void ReadLayout(){
   if(!File.Exists(layoutPath))return;
   var data=File.ReadAllText(layoutPath).Split(' ');if(data.Length!=9&&data.Length!=10)return;

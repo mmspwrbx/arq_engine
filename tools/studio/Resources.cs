@@ -51,7 +51,7 @@ partial class Studio{
     parent=key;if(!leaf&&key!="res://"){parent+="/";dirs[parent]=dirs[key];}
    }
   };
-  string folder=sample?Kit:Path.GetDirectoryName(project.Scene);
+  string folder=sample?StateDir:Path.GetDirectoryName(project.Scene);
   foreach(var file in (sample?Directory.GetFiles(folder):Files(folder)).Where(f=>f.EndsWith(".prefab")||f.EndsWith(".arq"))){
    bool prefab=file.EndsWith(".prefab");
    add("scenes/"+Project.Relative(folder,file),"PackedScene",file,()=>{if(prefab)Cmd("instance\t"+file);else ActivateScene(file,false);});

@@ -57,12 +57,15 @@ sealed class Project {
   write(".gitignore","/target/\n");return Load(root,engine);
  }
  public string Binary(string name){return Local(Root,@"target\release\"+name+".exe");}
- public string Work {get{string dir=Local(Root,@"target\material-studio-phase2");Directory.CreateDirectory(dir);return dir;}}
+ public string Work {get{string dir=Local(Root,@"target\editor");Directory.CreateDirectory(dir);return dir;}}
 }
 
 partial class Studio {
  static string Kit {get{return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');}}
- static readonly string Engine=Path.GetFullPath(Kit+@"\..\..");
+ static string Engine {get{return Path.GetFullPath(Path.Combine(Kit,Path.GetFileName(Kit).Equals("dist",StringComparison.OrdinalIgnoreCase)?"..":@"..\.."));}}
+ static string StateDir {get{
+  string path=Project.Local(Engine,Environment.GetCommandLineArgs().Contains("--verify-project")?@"target\dev-integration\editor":@"target\editor");Directory.CreateDirectory(path);return path;
+ }}
  static readonly Encoding Utf=Project.Utf;
  static string Q(string value){return "\""+value+"\"";}
  static ProcessStartInfo Setup(string exe,string args,string cwd,string work){

@@ -97,6 +97,7 @@ partial class Studio {
   readonly HashSet<string> folded=new HashSet<string>{"Packed block"};
   Look doc;
   string saved,path,lastGood,pendingSave;
+  public bool HasPreview {get{return lastGood!=null&&image.Source!=null;}}
   Action finishSave;
   int shape=-3,channel=1,selectedNode,serial,tab;
   double yaw=.35,pitch=.16;

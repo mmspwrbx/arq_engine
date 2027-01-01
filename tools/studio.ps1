@@ -1,17 +1,17 @@
 param([switch]$Run,[switch]$ShellOnly,[string]$MaterialTest)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$out="$root/target/material-studio-phase2"
+$out=if($MaterialTest){"$root/target/editor-tests"}else{"$root/target/candidate"}
 New-Item -ItemType Directory -Force "$out/content/spv" | Out-Null
-if(!$ShellOnly){
+if(!$ShellOnly -and !$MaterialTest){
  & "$PSScriptRoot/cargo.ps1" -root $root -command @('build','--features','editor','--bin','arq-editor')
  Copy-Item "$root/target/release/arq-editor.exe" "$out/ARQ.Host.exe"
  Copy-Item "$root/shaders/editor/*.spv" "$out/content/spv"
  & "$out/ARQ.Host.exe" --build-assets
  if($LASTEXITCODE){throw 'Asset build failed'}
 }
-$package="$out/AvalonEdit.nupkg"
-if(Test-Path "$root/target/editor-project-system/AvalonEdit.nupkg"){$package="$root/target/editor-project-system/AvalonEdit.nupkg"}
+$package="$root/target/toolchain/editor/AvalonEdit.nupkg"
+New-Item -ItemType Directory -Force "$root/target/toolchain/editor" | Out-Null
 if(!(Test-Path -LiteralPath $package)){
  Invoke-WebRequest -UseBasicParsing -Uri 'https://api.nuget.org/v3-flatcontainer/avalonedit/6.3.1.120/avalonedit.6.3.1.120.nupkg' -OutFile $package
 }
@@ -42,4 +42,10 @@ if($MaterialTest){
 }
 & "$fx/csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /utf8output "/win32manifest:$PSScriptRoot/studio/app.manifest" "/out:$out/ARQ Editor.exe" "/r:$out/ICSharpCode.AvalonEdit.dll" @refs @src
 if($LASTEXITCODE){throw 'Studio compilation failed'}
+if(!$ShellOnly){
+ . "$PSScriptRoot/distribution.ps1"
+ $names=@("ARQ Editor.exe","ARQ.Host.exe","ICSharpCode.AvalonEdit.dll","AvalonEdit-LICENSE.txt","Godot-LICENSE.txt","content/assets.vk")
+ $names+=Get-ChildItem "$root/shaders/editor/*.spv" -File|ForEach-Object {"content/spv/$($_.Name)"}
+ Write-CandidateManifest $root $names
+}
 if($Run){ & "$out/ARQ Editor.exe" }

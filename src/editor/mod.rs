@@ -103,7 +103,12 @@ pub fn launch() {
     if capture {
         args.push("smoke".into())
     }
-    let output = root.join(if capture { "capture" } else { "scenes" });
+    // The Studio child works in its editor data directory, never in the installed kit.
+    let output = if bridge::parent().is_some() {
+        std::env::current_dir().unwrap().join("scenes")
+    } else {
+        root.join(if capture { "capture" } else { "scenes" })
+    };
     fs::create_dir_all(&output).unwrap();
     unsafe {
         run::<Highlands>(Launch {

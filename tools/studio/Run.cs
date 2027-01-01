@@ -21,6 +21,7 @@ partial class Studio {
  string[] materials=new string[0];bool compiled;int revision;
  TextBlock camera,load;
  void Log(string text){
+  if(verifying)TraceVerification(text);
   if(console==null)return;
   var m=Regex.Match(text,@"-->\s+(.+):(\d+):(\d+)");
   bool error=Regex.IsMatch(text,@"\berror(?:\[|\s|:)",RegexOptions.IgnoreCase);
@@ -47,7 +48,7 @@ partial class Studio {
    Build("build",provider,true,()=>{if(rev==revision)StartPreview(true);});return;
   }
   string exe=world?provider.Binary(provider.Preview):Host;
-  var start=Setup(exe,world?site:"",Kit,Kit);
+  var start=Setup(exe,world?site:"",StateDir,StateDir);
   start.EnvironmentVariables["ARQ_STUDIO_PARENT"]=surface.Handle.ToInt64().ToString();
   start.EnvironmentVariables["ARQ_STUDIO_KIT"]=Kit+@"\content";
   if(placement){start.EnvironmentVariables["ARQ_LOCATION_SEED"]=placementSeed;start.EnvironmentVariables["ARQ_LOCATION_DRAFT"]=draft;start.EnvironmentVariables["ARQ_LOCATION_POSE"]=pose;}
@@ -76,6 +77,8 @@ partial class Studio {
   if(!adapter)SwitchBottom(1);
   var args="-NoProfile -ExecutionPolicy Bypass -File "+Q(Engine+@"\tools\studio\build.ps1")+" -Root "+Q(target.Root)+" -Action "+action+" -Bin "+(adapter?target.Preview+" -Preview":target.Entry+(target.Stage&&action=="build"?" -Stage":""));
   var info=Setup("powershell.exe",args,target.Root,target.Work);
+  // A GUI launched from pwsh can inherit a module path for another PowerShell version.
+  info.EnvironmentVariables["PSModulePath"]=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\Modules");
   if(adapter)StopPreview();
   Notify(action+"   /   "+target.Name+(adapter?" preview":""));
   var p=Spawn(info,Log);job=p;UpdateRun();
@@ -92,10 +95,10 @@ partial class Studio {
   if(sample||project.Preview==""){playing=true;Cmd("play");UpdateRun();return;}
   if(!SaveAll())return;
   Build("build",project,false,()=>{
-   var info=Setup(project.Stage?Project.Local(project.Work,@"game\"+project.Entry+".exe"):project.Binary(project.Entry),"seed="+header[2],project.Root,project.Work);
+   var info=Setup(project.Stage?Project.Local(project.Root,@"target\candidate\"+project.Entry+".exe"):project.Binary(project.Entry),(verifying?"smoke game silent forest 1080 seed=":"seed=")+header[2],verifying?StateDir:project.Root,verifying?StateDir:project.Work);
    info.EnvironmentVariables["PATH"]=project.Assets+@"\amd;"+info.EnvironmentVariables["PATH"];
    StopPreview();var p=Spawn(info,Log);game=p;playing=true;UpdateRun();Notify("Playing   /   isolated profile");
-   Task.Run(()=>{p.WaitForExit();Post(()=>{if(game==p)Stop();});});
+   Task.Run(()=>{p.WaitForExit();Post(()=>{if(game==p){if(verifying)verifyExit=p.ExitCode;Stop();}});});
   });
  }
  void Stop(){

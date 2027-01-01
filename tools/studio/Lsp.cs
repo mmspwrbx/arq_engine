@@ -32,7 +32,7 @@ partial class Studio{
  static readonly string Unavailable="rust-analyzer unavailable   /   rustup component add rust-analyzer or set ARQ_RUST_ANALYZER";
  void StartAnalyzer(){
   var binary=Environment.GetEnvironmentVariable("ARQ_RUST_ANALYZER");
-  string sdk=File.Exists(Kit+@"\rust-analyzer.exe")?Kit:Engine+@"\target\editor-project-system";
+  string sdk=Engine+@"\target\toolchain\editor";
   if(String.IsNullOrEmpty(binary))binary=File.Exists(sdk+@"\rust-analyzer.exe")?sdk+@"\rust-analyzer.exe":"rust-analyzer.exe";
   var info=Setup(binary,"",project.Root,project.Work);
   var rust=Environment.GetEnvironmentVariable("RUSTUP_HOME")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".rustup");

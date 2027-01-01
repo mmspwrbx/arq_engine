@@ -18,7 +18,7 @@ using Avalon = ICSharpCode.AvalonEdit;
 using Dict = System.Collections.Generic.Dictionary<string, object>;
 
 partial class Studio : Window {
- static readonly string Recents=Kit+@"\recent.txt";
+ static readonly string Recents=StateDir+@"\recent.txt";
  static readonly string Host=Kit+@"\ARQ.Host.exe";
  static bool Alive(Process p){return p!=null&&!p.HasExited;}
  static void End(Process p){
@@ -60,7 +60,7 @@ partial class Studio : Window {
  void Open(Project p,bool alpine){
   if(!Leave())return;
   ShutdownProject();epoch++;header=null;objects=new string[0][];project=p;sample=alpine;site="forest";current=saved=lastGeneration="";selected="0";waiting=true;
-  scenePath=sample?Kit+@"\Alpine.arq":p.Scene;
+  scenePath=sample?StateDir+@"\Alpine.arq":p.Scene;
   worldFile=sample?null:p.Root+@"\world.provider";
   provider=!sample&&p.Preview!=""?p:null;
   if(provider==null&&worldFile!=null&&File.Exists(worldFile))provider=Project.Load(Path.Combine(p.Root,File.ReadAllText(worldFile).Trim()),Engine);

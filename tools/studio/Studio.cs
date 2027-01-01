@@ -62,7 +62,8 @@ partial class Studio : Window {
  double scale=1;
  [STAThread] static void Main(string[] args){
   var app=new Application();
-  app.DispatcherUnhandledException+=(s,e)=>{File.AppendAllText(Kit+@"\studio-errors.log",e.Exception+"\n");MessageBox.Show(e.Exception.Message,"ARQ Editor");e.Handled=true;};
+  if(args.Length==2&&args[0]=="--verify-project"){VerifyProject(app,args[1]);return;}
+  app.DispatcherUnhandledException+=(s,e)=>{File.AppendAllText(StateDir+@"\studio-errors.log",e.Exception+"\n");MessageBox.Show(e.Exception.Message,"ARQ Editor");e.Handled=true;};
   var win=new Studio();
   var size=args.FirstOrDefault(x=>x.StartsWith("--size="));
   if(size!=null){var dims=size.Substring(7).Split('x');win.WindowStartupLocation=WindowStartupLocation.Manual;win.Top=win.Left=0;win.Width=int.Parse(dims[0]);win.Height=int.Parse(dims[1]);args=args.Where(x=>x!=size).ToArray();}
@@ -207,13 +208,13 @@ partial class Studio : Window {
       </Style.Triggers>
     </Style>
     </ResourceDictionary>"));
-  var f=Kit+@"\scale.txt";double value;if(File.Exists(f)&&double.TryParse(File.ReadAllText(f),out value))scale=Math.Min(1.6,Math.Max(0.75,value));
+  var f=StateDir+@"\scale.txt";double value;if(File.Exists(f)&&double.TryParse(File.ReadAllText(f),out value))scale=Math.Min(1.6,Math.Max(0.75,value));
   ReadLayout();PreviewKeyDown+=Keys;
   Closing+=(s,e)=>{if(!Leave())e.Cancel=true;else ShutdownProject();};
   var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(33)};timer.Tick+=(s,e)=>{if(playing&&game==null)Cmd("tick");};timer.Start();
   Manager();
  }
- void Zoom(double n){scale=Math.Max(0.75,Math.Min(1.6,Math.Round(n,2)));root.LayoutTransform=new ScaleTransform(scale,scale);File.WriteAllText(Kit+@"\scale.txt",scale.ToString(CultureInfo.InvariantCulture));}
+ void Zoom(double n){scale=Math.Max(0.75,Math.Min(1.6,Math.Round(n,2)));root.LayoutTransform=new ScaleTransform(scale,scale);File.WriteAllText(StateDir+@"\scale.txt",scale.ToString(CultureInfo.InvariantCulture));}
  string Choose(){
   using(var dlg=new Forms.FolderBrowserDialog{Description="Choose a trusted ARQ project folder on C"}){
    return dlg.ShowDialog()==Forms.DialogResult.OK?dlg.SelectedPath:null;
