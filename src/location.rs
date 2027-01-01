@@ -176,8 +176,25 @@ pub struct Probe {
     pub reason: &'static str,
     pub site: Option<Site>,
 }
+/// A watershed template owns multiple tiles rather than a single scatter cell.
+/// Only its eligibility and stable identity are authored. Geometry follows the river.
+#[derive(Clone,Copy,Debug)]
+pub struct WatershedRule {
+    pub uid:u64, pub heat:f32, pub moisture:f32, pub min_drop:f32,
+}
+impl WatershedRule {
+    fn parse(s:&str)->Result<Self>{
+        let mut words=s.split_whitespace();
+        let uid=words.next().and_then(|v|u64::from_str_radix(v,16).ok()).filter(|v|*v!=0).ok_or("invalid watershed UID")?;
+        let mut number=|high|words.next().and_then(|v|v.parse::<f32>().ok()).filter(|v|(0.0..=high).contains(v)).ok_or("invalid watershed threshold");
+        let rule=Self{uid,heat:number(1.)?,moisture:number(1.)?,min_drop:number(100.)?};
+        if words.next().is_some(){return Err("unexpected watershed fields".into())}
+        Ok(rule)
+    }
+}
 #[derive(Default)]
 pub struct Catalog {
+    pub watershed:Option<WatershedRule>,
     entries: BTreeMap<u64, Template>,
     // Persistent project-owned values, independent of temporary render and collision pages.
     state: RwLock<BTreeMap<ObjectId, u64>>,
@@ -213,6 +230,12 @@ impl Catalog {
         }
         if let Some(t) = override_template {
             out.insert(t)?
+        }
+        let path=dir.join("watershed.landmark");
+        if path.is_file(){
+            let rule=WatershedRule::parse(&std::fs::read_to_string(path).map_err(|e|e.to_string())?)?;
+            if out.entries.contains_key(&rule.uid){return Err("Duplicate location ID".into())}
+            out.watershed=Some(rule);
         }
         Ok(out)
     }
@@ -363,6 +386,7 @@ impl Catalog {
                         .clamp(inner, 128 - inner)
                 };
                 let p = origin + Vec2::new(axis() as f32, axis() as f32);
+                if w.basin_near(p,68.+r.radius).is_some(){result.reason="Watershed";continue;}
                 let edge = |v: f32| ((v as i32).rem_euclid(32) - 16).abs();
                 if edge(p.x).max(edge(p.y)) > 13 - r.radius.ceil() as i32 {
                     continue;

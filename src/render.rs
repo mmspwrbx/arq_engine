@@ -13,7 +13,7 @@ mod skin;
 mod weather_audio;
 use crate::{sky, world, world::Biome, Launch, Project};
 use ash::{khr, vk, Device, Entry};
-use glam::{EulerRot, Mat4, Vec3, Vec4};
+use glam::{EulerRot, Mat4, Vec2, Vec3, Vec4};
 use std::{collections::HashMap, ffi::CStr, fs, ptr, time::Instant};
 #[path = "canvas.rs"]
 mod canvas;
@@ -384,7 +384,9 @@ unsafe fn build_pipeline(
             &pair[stages.len()]
         } else {
             let data = if shader == "static_mesh" {
-                if suffix=="v"{include_bytes!("../shaders/static_mesh.v.spv").to_vec()}
+                let custom=dir.join(format!("static_mesh.{suffix}.spv"));
+                if dir.join("static_mesh.v.spv").is_file() && dir.join("static_mesh.f.spv").is_file() {fs::read(custom).unwrap()}
+                else if suffix=="v"{include_bytes!("../shaders/static_mesh.v.spv").to_vec()}
                 else{include_bytes!("../shaders/static_mesh.f.spv").to_vec()}
             } else if shader == "preview" {
                 if suffix == "v" {
@@ -1902,6 +1904,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let mut sky_state = sky::Sky::new(G::ENVIRONMENT);
     sky_state.weather_fx.profiles = G::WEATHER;
     sky_state.weather_fx.altitude = pos.y;
+    sky_state.regional_heat=terrain.zone(Vec2::new(pos.x,pos.z),pos.y).heat*G::WARMING;
     sky_state.weather = weather_id;
     sky_state
         .cycle
@@ -2738,6 +2741,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             sky_state.rate = 1. / 180.;
         }
         sky_state.weather_fx.altitude = pos.y;
+        sky_state.regional_heat=terrain.zone(Vec2::new(pos.x,pos.z),pos.y).heat*G::WARMING;
         sky_state.weather_fx.forward =
             glam::Vec2::new(-inv.z_axis.x, -inv.z_axis.z).normalize_or_zero();
         let env_dt = if ui.menu.paused() {
@@ -2752,6 +2756,11 @@ pub unsafe fn run<G: Project>(config: Launch) {
             1. / 60.
         };
         let mut env = sky_state.advance(env_dt);
+        // Optional hydrology anchor in two reserved weather components.
+        if let Some(b)=terrain.basin_near(Vec2::new(pos.x,pos.z),125.) {
+            env[9].w=b.lip.x;
+            env[10].w=b.lip.z;
+        }
         #[cfg(feature = "editor")]
         if let Some(lab) = &lab {
             lab.light(&mut env);

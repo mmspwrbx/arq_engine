@@ -28,6 +28,7 @@ pub struct Sky {
     pub aa: bool,
     pub dof: bool,
     pub temperature_bias: f32,
+    pub regional_heat: f32,
     pub temperature: f32,
     pub view: i32,
     front: f32,
@@ -56,6 +57,7 @@ impl Sky {
             aa: true,
             dof: true,
             temperature_bias: 0.,
+            regional_heat: 0.,
             temperature: config.temperature[0],
             view: 0,
             front: 0.,
@@ -115,7 +117,18 @@ impl Sky {
             .normalize();
         let power = smooth(0., 0.21, moon.y) * (0.5 - 0.5 * sun.dot(moon)).clamp(0., 1.).powf(1.45);
         let direct = smooth(-0.4, 5., elevation);
-        let temperature = self.temperature_bias + hist.temp;
+        let temperature = self.temperature_bias + hist.temp + self.regional_heat;
+        let mut hist = hist;
+        if self.regional_heat > 0. {
+            for j in 0..4 {
+                let lapse = self.cycle.config.lapse * j as f32 * 60.;
+                let thaw = smooth(-1., 4., temperature - lapse)
+                    * smooth(0., 7., self.regional_heat)
+                    * (1. - smooth(1., 3., j as f32));
+                hist.snow[j] *= 1. - thaw;
+                hist.ice[j] *= 1. - thaw;
+            }
+        }
         self.temperature = temperature + 4. * sun.y;
 
         self.weather_fx.step(

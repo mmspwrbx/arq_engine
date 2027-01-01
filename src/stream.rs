@@ -106,6 +106,10 @@ fn coarse(grid: &[Vec4], q: Vec2, stride: usize) -> f32 {
     a + (b - a) * f.x + (c - a) * f.y + (f.x + f.y - 1.).max(0.) * (d + a - b - c)
 }
 impl crate::settlement::DetailPage<'_> {
+    /// Thin existing scatter groups on the owning page before publication.
+    pub fn thin(&mut self, model:usize, keep:impl Fn(Vec3)->bool){
+        self.groups[model].retain(|v|keep(Vec3::new(v[3],v[7],v[11])));
+    }
     pub fn count(&self, range: std::ops::Range<usize>) -> usize {
         self.groups[range].iter().map(Vec::len).sum()
     }
@@ -182,10 +186,11 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     };
     let origin = Vec2::new(x0 as f32, z0 as f32);
     let step = key.step() as f32;
-    let town=if band<3 {crate::settlement::Patch::new(w,origin+Vec2::splat(16.*step),17.*step)}else{Default::default()};
+    let mut town=if band<3 {crate::settlement::Patch::new(w,origin+Vec2::splat(16.*step),17.*step)}else{Default::default()};
     if near { town.prepare_faces(origin+Vec2::splat(16.)); }
     let mut grid = vec![Vec4::ZERO; CELLS * if near { NEAR_LAYERS } else { 3 }];
     let (mut lo, mut hi, mut wet) = (f32::MAX, f32::MIN, false);
+    let mut undergrowth=Vec::new();
     let mut groups: [Vec<Pose>; 70] = std::array::from_fn(|_| vec![]);
     let meta = [origin.x, origin.y, 0., step];
     let base = Vec3::new(origin.x, 0., origin.y);
@@ -278,7 +283,10 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                     continue;
                 }
             }
-            if item < 9 {
+            if let Some(lot)=(item <= 9 && band<=1).then(|| Bm::alternative(w,&v)).flatten() {
+                // Shrubs only occur on near pages. Their parent tree owns a medium page.
+                if item==9 && near { undergrowth.push(lot); } else if item<9 && band==1 { town.add_instance(lot); }
+            } else if item < 9 {
                 let extra = [p.y, item as f32 * 0.125, 0., 1.];
                 if near {
                     groups[2 + item].push(pose(p, v.scale, v.angle, meta));
@@ -679,7 +687,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     }
     Chunk {
         // The 8 m ring owns each complete crossing once, including its near pages.
-        bridges: if band == 1 { town.bridge_lots(origin) } else { Vec::new() },
+        bridges: if band == 1 { town.bridge_lots(origin) } else { undergrowth },
         site,
         key,
         grid,

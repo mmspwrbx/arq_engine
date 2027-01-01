@@ -115,6 +115,7 @@ partial class Studio {
     worldInputs[2]=WorldNumber("Density %",val[1],0,100);
     worldInputs[3]=WorldNumber("Range (m)",val[2],1000,3650,10);
     Choice("Biome",biome,new[]{"Automatic","Golden grassland","Green woodland","Alpine"},v=>biome=v);
+    Geography();
     Heading("Atmosphere");
     worldInputs[5]=WorldNumber("Hour",(int.Parse(val[4])/10.0).ToString("0.0"),0,23.9m,0.1m,true);
     worldInputs[6]=WorldNumber("Day of year",val[5],0,365,1,true);
@@ -146,9 +147,61 @@ partial class Studio {
  }
  void Hint(string text){var t=Text(text,muted,12);t.TextWrapping=TextWrapping.Wrap;t.Margin=Gap(7);section.Children.Add(t);}
  Button Season(string name,int day){return Btn(name,()=>{worldInputs[6].Text=day.ToString();ApplyWorld();});}
+ TextBox[] bands;
+ string bandFile;
+ readonly int[] bandMin={1,-50000,300,-100,0,0},bandMax={2,50000,50000,100,100,100};
+ void Geography(){
+  bands=null;
+  if(provider==null)return;
+  bandFile=Path.Combine(provider.Assets,"world.climate");
+  if(!File.Exists(bandFile))return;
+  var values=File.ReadAllText(bandFile).Trim().Split(new[]{' ','\r','\n','\t'},StringSplitOptions.RemoveEmptyEntries);
+  Heading("Climate gradient");
+  if(values.Length!=6){Hint("Invalid world.climate preset");return;}
+  string[] names={"Generation (1 = legacy)","South starts at Z","Transition (m)","Humidity offset %","Southern flora %","Landmarks %"};
+  bands=new TextBox[6];
+  for(int i=0;i<6;i++)bands[i]=WorldNumber(names[i],values[i],bandMin[i],bandMax[i]);
+  Hint("Apply updates the project climate preset for new worlds. Saved journeys keep their original climate.");
+  section.Children.Add(Btn("Survey applied climate",SurveyClimate));
+ }
+ async void SurveyClimate(){
+  int seed;
+  if(provider==null||!int.TryParse(worldInputs[0].Text,out seed)){Notify("Invalid seed");return;}
+  try{
+   var start=Setup(provider.Binary(provider.Preview),"--climate "+seed,StateDir,StateDir);
+   start.EnvironmentVariables["ARQ_STUDIO_ASSETS"]=provider.Assets;
+   using(var p=Process.Start(start)){
+    var errors=p.StandardError.ReadToEndAsync();
+    var lines=await p.StandardOutput.ReadToEndAsync();
+    var error=await errors;
+    if(lines.Length==0){Notify("Rebuild the world adapter. "+error);return;}
+    var text=new TextBox{Text=lines,IsReadOnly=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,FontFamily=new FontFamily("Consolas"),Padding=new Thickness(10)};
+    new Window{Title="Climate and watershed sites / "+seed,Width=860,Height=580,Content=text}.Show();
+   }
+  }catch(Exception e){Notify(e.Message);}
+ }
+ bool SaveClimate(){
+  if(bands==null)return true;
+  int[] values=new int[bands.Length];
+  for(int i=0;i<values.Length;i++){
+   if(!int.TryParse(bands[i].Text,out values[i])||values[i]<bandMin[i]||values[i]>bandMax[i]){
+    Notify("Climate value out of range");bands[i].Focus();return false;
+   }
+  }
+  var next=String.Join(" ",values);
+  try{
+   if(File.ReadAllText(bandFile).Trim()!=next){
+    File.WriteAllText(bandFile,next+"\n",Utf);
+    StartPreview(true);
+   }
+   return true;
+  }catch(IOException e){Notify(e.Message);return false;}
+   catch(UnauthorizedAccessException e){Notify(e.Message);return false;}
+ }
  void ApplyWorld(){
   var v=worldInputs.Select(b=>b==null?"":b.Text).ToArray();v[4]=biome;v[7]=weather;double hour;
   if(!double.TryParse(v[5],out hour)){Notify("Invalid hour");return;}v[5]=Math.Round(hour*10).ToString();
+  if(!SaveClimate())return;
   Cmd("world\t"+v[0]+"\t"+v[1]+"\t1\t"+String.Join("\t",v.Skip(2)));
  }
 }

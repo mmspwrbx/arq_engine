@@ -54,6 +54,7 @@ impl Meshes {
         depth: Image,
         camera: vk::Buffer,
     ) -> Self {
+        let shader_dir = root.join("spv");
         let root = root.join("settlements");
         let (tx, req) = channel::<usize>();
         let (send, rx) = sync_channel(2);
@@ -77,7 +78,7 @@ impl Meshes {
             F::BC1_RGB_UNORM_BLOCK,
             I::SAMPLED | I::TRANSFER_DST,
             11,
-            count as u32 * 2,
+            kit.palettes as u32 * 2,
         );
         let instances = g.buffer(4096 * 64, B::VERTEX_BUFFER, true);
         let d = &g.d;
@@ -185,16 +186,7 @@ impl Meshes {
                 None,
             )
             .unwrap();
-        let make = |shadow| {
-            make_pipeline(
-                std::path::Path::new(""),
-                d,
-                layout,
-                "static_mesh",
-                shadow,
-                false,
-            )
-        };
+        let make = |shadow| make_pipeline(&shader_dir, d, layout, "static_mesh", shadow, false);
         Self {
             kit,
             tx,
@@ -244,7 +236,7 @@ impl Meshes {
         self.uploads += 1;
         ptr::copy_nonoverlapping(data[12..].as_ptr(), map, len);
         let buf = g.buffer(
-            len as u64,
+            (len - 2 * TEX) as u64,
             B::TRANSFER_DST | B::VERTEX_BUFFER | B::INDEX_BUFFER,
             false,
         );
@@ -252,7 +244,9 @@ impl Meshes {
             g.c,
             source,
             buf,
-            &[vk::BufferCopy::default().size(len as u64)],
+            &[vk::BufferCopy::default()
+                .src_offset((2 * TEX) as u64)
+                .size((len - 2 * TEX) as u64)],
         );
         g.d.cmd_pipeline_barrier(
             g.c,
@@ -274,7 +268,8 @@ impl Meshes {
                     vk::BufferImageCopy::default()
                         .buffer_offset(offset)
                         .image_subresource(
-                            sub(Aspect::COLOR, m, 1).base_array_layer(id as u32 * 2 + layer),
+                            sub(Aspect::COLOR, m, 1)
+                                .base_array_layer(id.min(self.kit.palettes - 1) as u32 * 2 + layer),
                         )
                         .image_extent(vk::Extent3D {
                             width: n,
@@ -330,7 +325,14 @@ impl Meshes {
         let mut pending = 0;
         let instances = plans.iter().flat_map(|s| &s.lots).chain(stream.bridges());
         for l in instances.clone() {
-            if !self.requested[l.model] && l.pos.distance(pos) < 390. {
+            if !self.requested[l.model]
+                && l.pos.distance(pos)
+                    < if self.kit.assets[l.model].role == "canopy" {
+                        710.
+                    } else {
+                        390.
+                    }
+            {
                 self.tx.send(l.model).unwrap();
                 self.requested[l.model] = true;
                 pending += 1
@@ -345,7 +347,7 @@ impl Meshes {
         } else if let Ok(job) = self.rx.try_recv() {
             self.upload(g, job)
         }
-        let previous = std::mem::take(&mut self.lods);
+        let mut previous = std::mem::take(&mut self.lods);
         let mut batches = std::collections::BTreeMap::new();
         for l in instances {
             let id = l.model;
@@ -354,12 +356,21 @@ impl Meshes {
             };
             let a = &self.kit.assets[id];
             let dist = pos.distance(l.pos);
-            if dist > 360. {
+            if dist > if a.role == "canopy" { 675. } else { 360. } {
                 continue;
             }
             let px = pixels / dist.max(1.);
-            let lod = detail_level(px, previous.get(&l.id).copied());
-            self.lods.insert(l.id, lod);
+            let foliage = matches!(a.role.as_str(), "foliage" | "canopy");
+            // Distant canopy has one silhouette. Avoid churning the hysteresis map
+            // for the hundreds of instances that cannot cross a threshold.
+            let lod = if foliage && px < 10. {
+                2
+            } else {
+                let lod =
+                    detail_level(if foliage { px * 0.52 } else { px }, previous.remove(&l.id));
+                self.lods.insert(l.id, lod);
+                lod
+            };
             let base = Mat4::from_translation(l.pos) * Mat4::from_rotation_y(l.yaw);
             for (j, p) in parts.iter().enumerate() {
                 if p.n[lod] == 0 {
@@ -374,10 +385,10 @@ impl Meshes {
                     };
                     mat *= Mat4::from_translation(p.pivot) * rot * Mat4::from_translation(-p.pivot)
                 }
-                mat.x_axis.w = (id * 2) as f32;
+                mat.x_axis.w = (id.min(self.kit.palettes - 1) * 2) as f32;
                 mat.y_axis.w = if a.role == "dock" { 3. } else { 0. };
                 batches
-                    .entry((id, j, lod))
+                    .entry((id, j, if p.n[lod] == p.n[0] { 0 } else { lod }))
                     .or_insert_with(Vec::new)
                     .push(mat.to_cols_array());
             }
@@ -437,8 +448,8 @@ impl Meshes {
             }) {
                 continue;
             }
-            d.cmd_bind_vertex_buffers(c, 0, &[*b, self.instances], &[p.v, 0]);
-            d.cmd_bind_index_buffer(c, *b, p.i, vk::IndexType::UINT32);
+            d.cmd_bind_vertex_buffers(c, 0, &[*b, self.instances], &[p.v - (2 * TEX) as u64, 0]);
+            d.cmd_bind_index_buffer(c, *b, p.i - (2 * TEX) as u64, vk::IndexType::UINT32);
             d.cmd_draw_indexed(c, p.n[lod], count, 0, 0, first);
             submitted += 1;
         }

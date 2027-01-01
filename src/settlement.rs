@@ -201,6 +201,7 @@ impl Plan {
 type Cell = Arc<OnceLock<Result<Arc<Plan>, &'static str>>>;
 pub struct Kit {
     pub assets: Vec<Asset>,
+    pub(crate) palettes:usize,
     pub density: u32,
     pub spacing: f32,
     pub capacity: usize,
@@ -212,7 +213,11 @@ pub struct Kit {
 }
 impl Kit {
     pub fn load(root: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(root.join("catalog.txt")).map_err(|e| e.to_string())?;
+        let mut text = std::fs::read_to_string(root.join("catalog.txt")).map_err(|e| e.to_string())?;
+        // The optional landform kit uses a single shared texture pair.
+        let base=text.lines().filter(|l| !l.is_empty()&&!l.starts_with('#')).count();
+        let extra=root.join("landforms.txt");
+        if extra.is_file(){text.push('\n');text.push_str(&std::fs::read_to_string(extra).map_err(|e|e.to_string())?);}
         let mut assets = vec![];
         for line in text
             .lines()
@@ -258,6 +263,7 @@ impl Kit {
             root: root.to_owned(),
             network: Default::default(),
             hulls: (0..assets.len()).map(|_| OnceLock::new()).collect(),
+            palettes:assets.len().min(base+1),
             assets,
             density,
             spacing,
@@ -306,7 +312,7 @@ impl Kit {
             let p = base
                 + Vec2::new((h & 65535) as f32, (h >> 16) as f32) * (self.spacing * 0.56 / 65536.)
                 - Vec2::splat(self.spacing * 0.28);
-            if p.length() < 116. {
+            if p.length() < 116. || w.basin_near(p,110.).is_some() {
                 continue;
             }
             let a = w.sample_at(p.x, p.y);
@@ -677,6 +683,7 @@ impl Patch {
         }
         patch
     }
+    pub(crate) fn add_instance(&mut self,lot:Lot){self.bays.push(lot)}
     pub fn bridge_lots(self, origin: Vec2) -> Vec<Lot> {
         self.bays
             .into_iter()
@@ -791,7 +798,7 @@ impl Patch {
             .chain(&self.bays)
         {
             let asset = &kit.assets[lot.model];
-            if lot.distance(asset, center) > 48. {
+            if matches!(asset.role.as_str(),"foliage"|"canopy") || lot.distance(asset, center) > 48. {
                 continue;
             }
             kit.hulls[lot.model].get_or_init(|| {

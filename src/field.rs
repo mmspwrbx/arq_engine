@@ -247,11 +247,39 @@ impl<B: Biome> World<B> {
             );
             bank = self.confluence(bank, plunge, 2.6);
         }
+        let mut lift = 0.;
+        if (u - B::WATER.lip).abs() < 70. && v.abs() < 75. {
+            if let Some(site) = self.basin_near(Vec2::new(x, z), 70.) {
+                let q = site.local(Vec2::new(x, z));
+                // Follow the upstream grade to avoid a secondary uphill reach.
+                let at = self.ledge(u, v);
+                let crest = site.lip.y - self.level(B::WATER.lip);
+                let rise = (self.level(B::WATER.lip - 68.) - self.level(B::WATER.lip)).max(0.);
+                lift = (crest
+                    - (self.level(at) - self.level(B::WATER.lip)).max(0.) * crest
+                        / rise.max(crest + 0.01))
+                .max(0.)
+                    * (1. - smoothstep(B::WATER.lip, B::WATER.lip + B::WATER.throw, at));
+                if q.x > 2. {
+                    let edge = site.rim(q) + self.noise.get_noise_2d(x * 1.35, z * 1.35) * 1.6;
+                    let wet = self.confluence(bank, edge, 4.);
+                    let terrace =
+                        Vec2::new(q.x - site.length - 8., (q.y - site.width - 5.).min(0.)).length();
+                    let wet = wet.max((9. - terrace) * 0.55);
+                    bank = mix(
+                        bank,
+                        wet,
+                        smoothstep(2., 8., q.x)
+                            * (1. - smoothstep(46., 68., q.abs().max_element())),
+                    );
+                }
+            }
+        }
         if bank > 47. {
             return DRY;
         }
         return Vec4::new(
-            self.level(self.ledge(u, v)) * (1. - smoothstep(3., 29., bank)),
+            (self.level(self.ledge(u, v)) + lift) * (1. - smoothstep(3., 29., bank)),
             bank,
             u,
             v,
@@ -280,7 +308,9 @@ impl<B: Biome> World<B> {
         let mut cut = rock_u + bank * (5.2 * f32::sin(c.w * 0.51) + 3.6 * grit);
         let mut valley =
             self.rock_level(cut) + bed + bank * grit * 2.7 + upper * bank * (5. + grit * 4.);
-        let mut stone = self.rock_level(rock_u);
+        let uplift = (c.x - self.level(rock_u)).max(0.);
+        valley += uplift;
+        let mut stone = self.rock_level(rock_u) + uplift;
         valley = f32::max(f32::min(c.x, stone) + f32::min(0., bed), valley);
         if f32::abs(u - B::WATER.lip) < 10. {
             valley = f32::max(valley, c.x + bed - 12. * (1. - smoothstep(-1.55, 0.0, c.y)));
@@ -478,6 +508,15 @@ impl<B: Biome> World<B> {
             weather.x *= 1. - peat;
         }
         y = B::finish_surface(self, x, z, self.carve(channel, y, grit));
+        if let Some(site) = self.basin_near(Vec2::new(x, z), 62.) {
+            let q = site.local(Vec2::new(x, z));
+            let approach = 1. - smoothstep(4., 12., (q.x - site.length - 8.).abs());
+            let access = approach
+                * smoothstep(site.width - 6., site.width - 1., q.y)
+                * (1. - smoothstep(site.width + 5., 56., q.y));
+            let path = site.level + 0.51 + 0.08 * grit + (q.y - site.width - 2.).max(0.) * 0.17;
+            y = mix(y, path, access);
+        }
         #[cfg(feature = "editor")]
         if let Some(&[relief, _, _, biome]) = crate::editor::PROFILE.get() {
             y *= relief as f32 / 100.;

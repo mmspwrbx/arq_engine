@@ -211,6 +211,7 @@ pub struct World<B: Biome> {
     pub detail: Noise,
     joints: Noise,
     pub region: B,
+    pub geography: crate::geography::Geography,
     pub(crate) sites: crate::location::Cache,
     cache: RefCell<HashMap<(i32, i32, bool), Divide>>,
 }
@@ -239,6 +240,7 @@ impl<B: Biome> World<B> {
             detail: noise(seed + 57, B::NOISE[2], 2),
             joints,
             region: B::new(seed),
+            geography: crate::geography::Geography::new(B::geography(seed)),
             sites: Default::default(),
             cache: Default::default(),
         }
@@ -263,7 +265,7 @@ impl<B: Biome> World<B> {
             z,
         )
     }
-    fn massif(&self, x: f32, z: f32) -> f32 {
+    pub(crate) fn massif(&self, x: f32, z: f32) -> f32 {
         let a = self.divide(x, z, false);
         let band = ((z + 1645.) / 1780.).round();
         if band % 2. != 0. || (z + 1645. - band * 1780.).abs() > 604. {
@@ -359,6 +361,8 @@ pub struct CellDetail {
 
 /// The game supplies deterministic rules. Each worker owns a separate World and cache.
 pub trait Biome: Sized + 'static {
+    const WARMING:f32=0.;
+    fn geography(_seed:i32)->crate::geography::Preset {Default::default()}
     const NOISE: [f32; 4];
     const WATER: Watershed = Watershed::STANDARD;
     fn species(
@@ -370,6 +374,8 @@ pub trait Biome: Sized + 'static {
     ) -> usize {
         rng.i(4) as usize
     }
+    /// Replace a scatter tree with an instanced kit model, retaining its physical trunk.
+    fn alternative(_w:&World<Self>,_item:&Item)->Option<crate::settlement::Lot>{None}
     fn settlements() -> Option<&'static crate::settlement::Kit>{None}
     /// Optional static instances, planned on the same patch for streaming and physics.
     fn fixtures(_w: &World<Self>, _patch: &crate::settlement::Patch, _center: Vec2, _half: f32)
