@@ -72,8 +72,11 @@ void main(){
     float up=.5+.5*norm.y;
     vec3 sky=mix(vec3(.39,.50,.63),vec3(.69,.78,.87),up);
     sky+=vec3(.09,.084,.035)*(1.-up);
-    vec3 light=mix(sky,vec3(.095,.17,.29),night)+direct*vec3(1.05,.92,.72);
-    light=mix(light,vec3(.55,.63,.73)*(1.-night*.78),cloud*.48);
+    // The shadow key switches to the moon. Its phase/altitude weight in
+    // air.z can still reach one, so it must not reuse the warm solar key.
+    vec3 key=mix(vec3(1.05,.92,.72),vec3(.85,1.,1.16),night);
+    vec3 light=sky*(1.-.36*night)+direct*key;
+    light=mix(light,vec3(.55,.63,.73)*(1.-night*.58),cloud*.48);
     // Metre-scale strokes follow the grain of each timber. Use derivatives
     // of the undistorted basis so seams and thin slivers do not sparkle.
     float broad=wash(brush.xy*1.35);
@@ -121,6 +124,14 @@ void main(){
     color*=mix(vec3(1.),vec3(.69,.76,.88),cloud*(1.-night));
     color*=mix(ao,1.,.31*chalk)*mix(vec3(1.),vec3(.75,.80,.73),foot);
     color+=vec3(.006,.011,.016)*(1.-night)*ao;
+    // Match terrain's night palette in paint space, before adding emitters.
+    if(night>0.){
+        vec3 c=pow(max(color,vec3(0.)),vec3(1./2.16));
+        float l=dot(c,vec3(.25,.57,.18));
+        // Carry some luminance into blue so red clay keeps its relief.
+        vec3 cool=c*vec3(.092,.176,.232)+l*vec3(.036,.088,.128)+vec3(.008,.028,.034)*ao;
+        color=pow(mix(c,cool*(1.-.36*cloud),night),vec3(2.16));
+    }
     // Low-gloss panes retain their own tint without atlas normals.
     vec3 reflected=reflect(normalize(world-v.eye.xyz),N);
     float horizon=smoothstep(-.07,.36,reflected.y+.035*broad);
