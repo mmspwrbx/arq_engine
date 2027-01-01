@@ -6,11 +6,16 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 const STEP: f32 = 17.; // includes the natural shallow strips every 102 metres
 const DETOUR: f32 = 360.;
 type Key = (i32, u64, u64);
-type PathCell = Arc<OnceLock<Vec<Road>>>;
+#[derive(Clone)]
+pub(super) struct Link {
+    pub road: Road,
+    pub deck: bool,
+}
+type PathCell = Arc<OnceLock<Vec<Link>>>;
 #[derive(Default)]
 pub(super) struct Network {
     links: Mutex<BTreeMap<Key, PathCell>>,
-    blocks: Mutex<BTreeMap<(i32, i32, i32), Arc<OnceLock<Vec<Road>>>>>,
+    blocks: Mutex<BTreeMap<(i32, i32, i32), PathCell>>,
 }
 fn near(r: &Road, p: Vec2, half: f32) -> bool {
     let a = xz(r.0);
@@ -21,6 +26,17 @@ impl Kit {
     /// World-space trail fragments in a square. Each unordered edge has a
     /// canonical direction, including when requested from the opposite end.
     pub fn trails<B: Biome>(&self, w: &World<B>, p: Vec2, half: f32) -> Vec<Road> {
+        self.links(w, p, half).into_iter().map(|l| l.road).collect()
+    }
+    /// Bank-to-bank spans with deck elevations. Also included in the trail graph.
+    pub fn bridges<B: Biome>(&self, w: &World<B>, p: Vec2, half: f32) -> Vec<Road> {
+        self.links(w, p, half)
+            .into_iter()
+            .filter(|l| l.deck)
+            .map(|l| l.road)
+            .collect()
+    }
+    pub(super) fn links<B: Biome>(&self, w: &World<B>, p: Vec2, half: f32) -> Vec<Link> {
         let span = self.spacing * 0.5;
         let lo = ((p - Vec2::splat(half + 9.)) / span).floor().as_ivec2();
         let hi = ((p + Vec2::splat(half + 9.)) / span).floor().as_ivec2();
@@ -37,7 +53,11 @@ impl Kit {
                 let center = (Vec2::new(x as f32, z as f32) + Vec2::splat(0.5)) * span;
                 for r in cell.get_or_init(|| self.block(w, center, span * 0.5)) {
                     // A segment can occur in two padded blocks.
-                    if near(r, p, half) && !out.iter().any(|q: &Road| q.0 == r.0 && q.1 == r.1) {
+                    if near(&r.road, p, half)
+                        && !out
+                            .iter()
+                            .any(|q: &Link| q.road.0 == r.road.0 && q.road.1 == r.road.1)
+                    {
                         out.push(r.clone());
                     }
                 }
@@ -45,12 +65,17 @@ impl Kit {
         }
         out
     }
-    fn block<B: Biome>(&self, w: &World<B>, center: Vec2, half: f32) -> Vec<Road> {
+    fn block<B: Biome>(&self, w: &World<B>, center: Vec2, half: f32) -> Vec<Link> {
         let max = self.spacing * 3.65;
         let mut out = vec![];
+        // Include neighbouring approaches even when a shared crossing is
+        // centred on the other side of a block boundary. Stable site order
+        // decides which alignment is kept; never consult resident tiles.
+        let padded = half + 72.;
+        let mut spans: Vec<Road> = vec![];
         // A Gabriel edge has an empty diameter disk. All possible blockers
         // are at most one edge length from any point of the chord.
-        let mut plans = self.nearby(w, center, half + DETOUR + max + 32.);
+        let mut plans = self.nearby(w, center, padded + DETOUR + max + 32.);
         plans.sort_by_key(|s| s.id);
         for (i, a) in plans.iter().enumerate() {
             let u = xz(a.center);
@@ -59,7 +84,7 @@ impl Kit {
                 let d = u.distance(v);
                 let mid = (u + v) * 0.5;
                 let t = ((center - u).dot(v - u) / (d * d)).clamp(0., 1.);
-                if d > max || center.distance(u.lerp(v, t)) > half * 1.415 + DETOUR + 13. {
+                if d > max || center.distance(u.lerp(v, t)) > padded * 1.415 + DETOUR + 13. {
                     continue;
                 }
                 if plans
@@ -76,12 +101,45 @@ impl Kit {
                     map.entry((w.seed, a.id, b.id)).or_default().clone()
                 };
                 let path = edge.get_or_init(|| self.route(w, a, b));
-                out.extend(path.iter().filter(|r| near(r, center, half)).cloned());
+                let mut local: Vec<_> = path
+                    .iter()
+                    .filter(|r| near(&r.road, center, padded))
+                    .cloned()
+                    .collect();
+                for i in 0..local.len() {
+                    if !local[i].deck {
+                        continue;
+                    }
+                    let r = &local[i].road;
+                    let shared = spans.iter().find_map(|s| {
+                        [(s.0, s.1), (s.1, s.0)].into_iter().find(|&(a, b)| {
+                            a.distance(r.0) < 9.
+                                && b.distance(r.1) < 9.
+                                && (b - a).normalize().dot((r.1 - r.0).normalize()) > 0.8
+                        })
+                    });
+                    if let Some((a, b)) = shared {
+                        if i > 0 {
+                            local[i - 1].road.1 = a;
+                        }
+                        if i + 1 < local.len() {
+                            local[i + 1].road.0 = b;
+                        }
+                        local[i].road.1 = local[i].road.0;
+                    } else {
+                        spans.push(r.clone());
+                    }
+                }
+                out.extend(
+                    local
+                        .into_iter()
+                        .filter(|l| l.road.0 != l.road.1 && near(&l.road, center, half)),
+                );
             }
         }
         out
     }
-    fn route<B: Biome>(&self, w: &World<B>, a: &Plan, b: &Plan) -> Vec<Road> {
+    fn route<B: Biome>(&self, w: &World<B>, a: &Plan, b: &Plan) -> Vec<Link> {
         let u = xz(a.center);
         let v = xz(b.center);
         let sites = self.nearby(w, (u + v) * 0.5, u.distance(v) * 0.5 + DETOUR);
@@ -209,19 +267,134 @@ impl Kit {
                 }
             }
             line.push(*path.last().unwrap());
-            let points: Vec<_> = line.into_iter().map(|p| at(p, sample(w, p).0)).collect();
-            return points
-                .windows(2)
-                .map(|p| {
-                    Road(
-                        p[0],
-                        p[1],
-                        1.25 + 0.14 * (p[0].x * 0.046 + p[0].z * 0.034).sin(),
-                    )
-                })
-                .collect();
+            return self.crossings(w, &line);
         }
         vec![]
+    }
+    pub(super) fn bay(&self) -> Option<usize> {
+        self.assets
+            .iter()
+            .position(|a| a.role == "bridge" && a.limit > 0)
+    }
+
+    // Follow the finished, rounded path, not the coarse A* lattice. Preserve
+    // all dry vertices except those inside a crossing or its short approaches.
+    fn crossings<B: Biome>(&self, w: &World<B>, line: &[Vec2]) -> Vec<Link> {
+        let mut points = Vec::new();
+        struct Crossing {
+            start: f32,
+            a: Vec2,
+            finish: f32,
+            b: Vec2,
+            water: f32,
+            depth: f32,
+        }
+        let mut shores: Vec<Crossing> = vec![];
+        let mut distance = 0.;
+        let bay = self.bay();
+        let mut current = sample(w, line[0]);
+        for pair in line.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (h, d) = current;
+            points.push((distance, at(a, h)));
+            let len = a.distance(b);
+            // Dry highlands are by far the most common case.
+            current = sample(w, b);
+            if bay.is_some() && d.max(current.1) > -len * 0.55 {
+                let steps = (len / 0.75).ceil().max(1.) as usize;
+                for i in 0..steps {
+                    let t = i as f32 / steps as f32;
+                    let p = a.lerp(b, t);
+                    let (y, depth) = if i == 0 { (h, d) } else { sample(w, p) };
+                    if depth < -0.07 {
+                        continue;
+                    }
+                    let s = distance + len * t;
+                    match shores.last_mut() {
+                        Some(last) if s - last.finish < 8. => {
+                            last.finish = s;
+                            last.b = p;
+                            last.water = last.water.max(y + depth);
+                            last.depth = last.depth.max(depth);
+                        }
+                        _ => shores.push(Crossing {
+                            start: s,
+                            a: p,
+                            finish: s,
+                            b: p,
+                            water: y + depth,
+                            depth,
+                        }),
+                    }
+                }
+            }
+            distance += len;
+        }
+        let end = *line.last().unwrap();
+        points.push((distance, at(end, current.0)));
+        let mut links = vec![];
+        let road = |a: Vec3, b: Vec3| Link {
+            road: Road(a, b, 1.25 + 0.14 * (a.x * 0.046 + a.z * 0.034).sin()),
+            deck: false,
+        };
+        let mut prev = points[0].1;
+        let mut next = 1;
+        for Crossing {
+            start,
+            a,
+            finish,
+            b,
+            water,
+            depth,
+        } in shores
+        {
+            // Leave tangent touches alone. A straight chord must have a
+            // bed within pile reach and land on opposite banks.
+            if depth < 0.08 || a.distance(b) < 1.5 || finish - start > 100. {
+                continue;
+            }
+            let axis = (b - a).normalize();
+            let mid = (a + b) * 0.5;
+            let unit = self.assets[bay.unwrap()].max.z * 2.;
+            let n = ((a.distance(b) + 4.) / unit).ceil();
+            let half = unit * n * 0.5;
+            let left = mid - axis * half;
+            let right = mid + axis * half;
+            let height = water + 1.12;
+            if start < half - a.distance(b) * 0.5
+                || distance - finish < half - a.distance(b) * 0.5
+                || [left, right].iter().any(|&p| sample(w, p).1 > 0.)
+                || (0..=(half * 2.).ceil() as i32).any(|i| {
+                    let p = left + axis * i as f32;
+                    let (h, d) = sample(w, p);
+                    h < height - 4.4 || h > height + 1.45 || h + d > height - 0.55
+                })
+            {
+                continue;
+            }
+            let pad = half - a.distance(b) * 0.5 + 2.;
+            while next < points.len() - 1 && points[next].0 < start - pad {
+                links.push(road(prev, points[next].1));
+                prev = points[next].1;
+                next += 1;
+            }
+            let from = at(left, height);
+            let to = at(right, height);
+            links.push(road(prev, from));
+            links.push(Link {
+                road: Road(from, to, 1.6),
+                deck: true,
+            });
+            prev = to;
+            while next < points.len() - 1 && points[next].0 < finish + pad {
+                next += 1;
+            }
+        }
+        for &(_, p) in &points[next..] {
+            links.push(road(prev, p));
+            prev = p;
+        }
+        links
     }
 }
 type Node = (i32, i32);

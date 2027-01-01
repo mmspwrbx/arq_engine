@@ -312,6 +312,7 @@ impl Meshes {
         &mut self,
         g: &mut Gpu,
         w: &world::World<G>,
+        stream: &stream::Stream,
         pos: Vec3,
         dt: f32,
         env: &[Vec4],
@@ -327,7 +328,8 @@ impl Meshes {
         self.time[1] += dt * (env[3].z * 6.).clamp(0., 0.9);
         let plans = self.kit.nearby(w, xz(pos), 400.);
         let mut pending = 0;
-        for l in plans.iter().flat_map(|s| &s.lots) {
+        let instances = plans.iter().flat_map(|s| &s.lots).chain(stream.bridges());
+        for l in instances.clone() {
             if !self.requested[l.model] && l.pos.distance(pos) < 390. {
                 self.tx.send(l.model).unwrap();
                 self.requested[l.model] = true;
@@ -345,7 +347,7 @@ impl Meshes {
         }
         let previous = std::mem::take(&mut self.lods);
         let mut batches = std::collections::BTreeMap::new();
-        for l in plans.iter().flat_map(|s| &s.lots) {
+        for l in instances {
             let id = l.model;
             let Some((_, parts)) = &self.loaded[id] else {
                 continue;

@@ -217,6 +217,10 @@ impl Kit {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
         {
             let a = Asset::parse(line).ok_or_else(|| format!("bad asset {line}"))?;
+            // Trestles use a centred 4 m bay with the deck at y=0.
+            if a.role == "bridge" && (a.min.z != -2. || a.max.z != 2.) {
+                return Err(format!("invalid bridge bay length {}", a.name));
+            }
             if !root.join(format!("{}.arqm", a.name)).is_file() {
                 return Err(format!("missing model {}", a.name));
             }
@@ -606,19 +610,71 @@ pub(crate) struct Patch {
     kit: Option<&'static Kit>,
     plans: Vec<Arc<Plan>>,
     links: Vec<Road>,
+    decks: Vec<Road>,
+    bays: Vec<Lot>,
 }
 impl Patch {
     pub fn new<B: Biome>(w: &World<B>, p: Vec2, r: f32) -> Self {
         let kit = B::settlements();
+        let mut links = vec![];
+        let mut decks = vec![];
+        let mut bays = vec![];
+        if let Some(c) = kit.filter(|_| r <= 136.) {
+            for link in c.links(w, p, r) {
+                let road = link.road;
+                if !link.deck {
+                    links.push(road);
+                    continue;
+                }
+                let model = c.bay().unwrap();
+                let axis = xz(road.1 - road.0);
+                let count = (axis.length() / (2. * c.assets[model].max.z)).round() as usize;
+                let start = ((road.0.x.to_bits() as u64) << 32) | road.0.z.to_bits() as u64;
+                for i in 0..count {
+                    bays.push(Lot {
+                        id: stable(start, &format!("bridge/{i}")),
+                        model,
+                        pos: road.0.lerp(road.1, (i as f32 + 0.5) / count as f32),
+                        yaw: axis.x.atan2(axis.y),
+                        rate: 0.,
+                    });
+                }
+                decks.push(road);
+            }
+        }
         Self {
             kit,
-            links: kit
-                .filter(|_| r <= 136.)
-                .map_or_else(Vec::new, |c| c.trails(w, p, r)),
+            links,
+            decks,
+            bays,
             plans: kit.map_or_else(Vec::new, |c| c.nearby(w, p, r)),
         }
     }
-    pub fn sample(&self, p: Vec2, y: f32) -> (f32, f32) {
+    pub fn bridge_lots(self, origin: Vec2) -> Vec<Lot> {
+        self.bays
+            .into_iter()
+            .filter(|l| {
+                let d = xz(l.pos) - origin;
+                d.min_element() >= 0. && d.max_element() < 256.
+            })
+            .collect()
+    }
+    pub fn sample(&self, p: Vec2, mut y: f32) -> (f32, f32) {
+        // Blend the shoulders only on land. The deck is a physics floor,
+        // never a raised riverbed or a strip of ground painted underwater.
+        for deck in &self.decks {
+            let axis = xz(deck.1 - deck.0);
+            let q = p - xz(deck.0);
+            let dir = axis.normalize();
+            let t = q.dot(dir);
+            let lateral = q.perp_dot(dir).abs();
+            let end = t.min(axis.length() - t);
+            let blend = (1. - smoothstep(1.65, 3.4, lateral)) * smoothstep(-4.5, -0.5, end);
+            let landing = deck.0.y - 0.04;
+            let shoulder =
+                y.min(landing) + (landing - y).max(0.) * (1. - smoothstep(0., 1.65, end));
+            y += blend * (shoulder - y);
+        }
         let wear = self.links.iter().fold(0f32, |acc, r| {
             let d = r.nearest(p).0;
             acc.max(1. - smoothstep(r.2 - 0.6, r.2 + 0.6, d))
@@ -632,7 +688,10 @@ impl Patch {
         (y, wear)
     }
     pub fn clear(&self, p: Vec2, r: f32) -> bool {
-        self.links.iter().any(|road| road.nearest(p).0 < road.2 + r)
+        self.links
+            .iter()
+            .chain(&self.decks)
+            .any(|road| road.nearest(p).0 < road.2 + r)
             || self.plans.iter().any(|s| {
                 (xz(s.center) - p).abs().max_element() < 88. && s.clears(self.kit.unwrap(), p, r)
             })
@@ -679,7 +738,12 @@ impl Patch {
     // Called on the physics and near-terrain workers before publishing a tile.
     pub fn prepare_faces(&self, center: Vec2) {
         let Some(kit) = self.kit else { return };
-        for lot in self.plans.iter().flat_map(|plan| &plan.lots) {
+        for lot in self
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.lots)
+            .chain(&self.bays)
+        {
             let asset = &kit.assets[lot.model];
             if lot.distance(asset, center) > 48. {
                 continue;
@@ -696,7 +760,12 @@ impl Patch {
 
     pub fn faces(&self, lo: Vec3, hi: Vec3, mut emit: impl FnMut([Vec3; 3])) {
         let Some(kit) = self.kit else { return };
-        for lot in self.plans.iter().flat_map(|plan| &plan.lots) {
+        for lot in self
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.lots)
+            .chain(&self.bays)
+        {
             let asset = &kit.assets[lot.model];
             let rot = crate::Mat4::from_rotation_y(lot.yaw);
             let inv = rot.transpose();
@@ -773,6 +842,17 @@ impl Patch {
         sky
     }
     pub fn floor(&self, p: Vec2, mut y: f32) -> f32 {
+        for road in &self.decks {
+            let axis = xz(road.1 - road.0);
+            let q = p - xz(road.0);
+            let dir = axis.normalize();
+            let t = q.dot(dir);
+            if (-0.12..=axis.length() + 0.12).contains(&t)
+                && q.perp_dot(dir).abs() <= 1.59
+            {
+                y = y.max(road.0.y);
+            }
+        }
         for s in &self.plans {
             for l in &s.lots {
                 let a = &self.kit.unwrap().assets[l.model];
@@ -804,6 +884,23 @@ impl Patch {
         y
     }
     pub fn push(&self, mut p: Vec3, r: f32) -> Vec3 {
+        for deck in &self.decks {
+            if p.y > deck.0.y + 1.12 {
+                continue;
+            }
+            let axis = xz(deck.1 - deck.0);
+            let dir = axis.normalize();
+            for side in [-1.41, 1.41] {
+                let a = xz(deck.0) + dir.perp() * side;
+                let q = xz(p) - a;
+                let d = q - dir * q.dot(dir).clamp(0., axis.length());
+                if d.length_squared() < (r + 0.1).powi(2) {
+                    let offset = d.try_normalize().unwrap_or(dir.perp()) * (r + 0.1 - d.length());
+                    p.x += offset.x;
+                    p.z += offset.y;
+                }
+            }
+        }
         for s in &self.plans {
             for l in &s.lots {
                 if (xz(p - l.pos)).abs().max_element() > 20. {

@@ -64,6 +64,7 @@ struct Part {
     extent: Vec3,
 }
 struct Chunk {
+    bridges: Vec<crate::settlement::Lot>,
     site: Option<crate::location::Site>,
     key: Key,
     grid: Vec<Vec4>,
@@ -135,6 +136,14 @@ fn stamp(patch: &mut [Vec4], origin: Vec2, v: &world::Item, axes: Vec2, peak: f3
                 *cell = Vec4::new(h, grad.x, grad.y, 0.);
             }
         }
+    }
+}
+// Terrain and water poses are page origins, never scatter roots.
+fn scatter_margin(model: usize) -> Option<f32> {
+    match model {
+        0 | 41 | 42 => None,
+        33..=40 => Some(0.24),
+        _ => Some(1.7),
     }
 }
 fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
@@ -580,7 +589,9 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                 group.retain(|v| !s.clears(Vec3::new(v[3], v[7], v[11]), margin));
             }
         }
-        if m!=0 && m!=42 {group.retain(|v| !town.clear(Vec2::new(v[3],v[11]),if m>=33&&m<=40{0.24}else{1.7}));}
+        if let Some(margin) = scatter_margin(m) {
+            group.retain(|v| !town.clear(Vec2::new(v[3], v[11]), margin));
+        }
         if group.is_empty() {
             continue;
         }
@@ -633,6 +644,8 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
         }
     }
     Chunk {
+        // The 8 m ring owns each complete crossing once, including its near pages.
+        bridges: if band == 1 { town.bridge_lots(origin) } else { Vec::new() },
         site,
         key,
         grid,
@@ -642,6 +655,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     }
 }
 struct Resident {
+    bridges: Vec<crate::settlement::Lot>,
     site: Option<crate::location::Site>,
     slot: usize,
     batches: Vec<Draw>,
@@ -678,6 +692,9 @@ fn start(slot: usize) -> usize {
     pos
 }
 impl Stream {
+    pub(super) fn bridges(&self) -> impl Iterator<Item = &crate::settlement::Lot> + Clone {
+        self.live.values().flat_map(|v| &v.bridges)
+    }
     pub(super) fn sites(&self) -> impl Iterator<Item = crate::location::Site> + '_ {
         self.live.values().filter_map(|v| v.site)
     }
@@ -986,6 +1003,7 @@ impl Stream {
             self.live.insert(
                 k,
                 Resident {
+                    bridges: chunk.bridges,
                     site: chunk.site,
                     slot,
                     batches,
@@ -1248,6 +1266,14 @@ mod tests {
         assert!(retention(1., 0.9, 0.9, 0.9, 0.9) < 0.);
     }
     #[test]
+    fn clearing_a_trail_at_the_page_origin_keeps_water_and_terrain() {
+        for id in [0, 41, 42] {
+            assert_eq!(scatter_margin(id), None);
+        }
+        assert_eq!(scatter_margin(1), Some(1.7));
+        assert_eq!(scatter_margin(40), Some(0.24));
+    }
+    #[test]
     fn shared_edges_and_coarse_samples() {
         let w = World::<Plain>::new(72);
         let a = build(&w, Key(0, -32, 0));
@@ -1285,6 +1311,7 @@ mod tests {
         s.live.insert(
             old,
             Resident {
+                bridges: vec![],
                 site: None,
                 slot,
                 batches: vec![],
@@ -1307,6 +1334,7 @@ mod tests {
         s.live.insert(
             k,
             Resident {
+                bridges: vec![],
                 site: None,
                 slot,
                 batches: vec![],

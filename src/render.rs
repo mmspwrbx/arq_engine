@@ -2935,7 +2935,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             0
         };
         g.begin();
-        if let Some(pass)=&mut meshes{pass.prepare(&mut g,&terrain,pos,env_dt,&env,h as f32*proj.y_axis.y.abs()*0.5,shot);}
+        if let Some(pass)=&mut meshes{pass.prepare(&mut g,&terrain,&stream,pos,env_dt,&env,h as f32*proj.y_axis.y.abs()*0.5,shot);}
         let acquired = elapsed();
         let acq_cycles = platform::cycles();
         if let Some(t) = &dispatch_trace {
