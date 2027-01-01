@@ -465,6 +465,7 @@ impl Kit {
                 && plan.lots.len() >= 3
             {
                 self.waterside(w, &mut plan, &trunk);
+                self.expand(w, &mut plan, &trunk, dir, h);
                 // Continue across the courtyard when the footprint extends beyond the steps.
                 for lot in &plan.lots {
                     let a = &self.assets[lot.model];
@@ -544,7 +545,10 @@ fn fits(c: &Kit, s: &Plan, l: &Lot) -> bool {
         }
     }
     s.roads.iter().all(|road| {
-        (0..=6).all(|i| l.distance(a, xz(road.0.lerp(road.1, i as f32 / 6.))) > road.2 + 0.65)
+        let steps = road.0.distance(road.1).ceil().max(1.) as usize;
+        (0..=steps).all(|i| {
+            l.distance(a, xz(road.0.lerp(road.1, i as f32 / steps as f32))) > road.2 + 0.65
+        })
     })
 }
 fn plot<B: Biome>(w: &World<B>, c: &Kit, mut l: Lot) -> Option<Lot> {
@@ -912,6 +916,274 @@ impl Kit {
                 s.lots.push(l);
                 s.roads.push(path);
                 return;
+            }
+        }
+    }
+}
+// Grow side streets only where a clear corridor reaches buildable ground.
+// A failed trial cannot leave a dead road, flatten a yard or consume IDs.
+impl Kit {
+    fn expand<B: Biome>(
+        &self,
+        w: &World<B>,
+        s: &mut Plan,
+        trunk: &[(f32, Vec3)],
+        dir: Vec2,
+        h: u32,
+    ) {
+        let occupied = |plan: &Plan, q: Vec2, margin: f32| {
+            plan.lots.iter().any(|l| {
+                let a = &self.assets[l.model];
+                let v = l.local(q);
+                v.distance(v.clamp(xz(a.min), xz(a.max)))
+                    < margin + if a.role == "wind" { 3. } else { 0. }
+            })
+        };
+        // Widen the busiest approaches into an asymmetric market square.
+        for &(u, v) in trunk {
+            if u.abs() != 4. {
+                continue;
+            }
+            let width = 3.25 + (hash(u as i32, h as i32, 65) % 10) as f32 * 0.095;
+            if !occupied(s, xz(v), width + 0.65)
+                && (0..10).all(|j| {
+                    let q = xz(v) + Vec2::from_angle(j as f32 * 0.62832) * width;
+                    let y = w.sample_at(q.x, q.y).x;
+                    y > w.channel(q.x, q.y).x + 0.3 && (y - v.y).abs() < 0.57
+                })
+            {
+                s.roads.push(Road(s.center, v, width));
+            }
+        }
+        // Use the unoccupied edges of the square, leaving the through route open.
+        let inn = s.lots.iter().any(|l| self.assets[l.model].role == "hub");
+        let first = if h & 1 == 0 { 1. } else { -1. };
+        let mut edges = if inn {
+            vec![(4. * first, 1., "market"), (-4. * first, 1., "market")]
+        } else {
+            vec![(0., -1., "work"), (0., -1., "home"), (0., 1., "home")]
+        };
+        if inn && h % 3 != 0 {
+            edges.truncate(1)
+        }
+        for (u, side, role) in edges {
+            if s.lots.len() >= self.capacity {
+                break;
+            }
+            let Some(&(_, join)) = trunk.iter().find(|t| t.0 == u) else {
+                continue;
+            };
+            let mut candidates: Vec<_> = self
+                .assets
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| {
+                    a.role == role && s.lots.iter().filter(|l| l.model == *i).count() < a.limit
+                })
+                .collect();
+            candidates.sort_by_key(|(i, _)| hash(*i as i32, h as i32, u as i32));
+            'edge: for (model, a) in candidates {
+                for tilt in [0.36, 0.22, 0.48] {
+                    let outward = if inn {
+                        Vec2::from_angle(-tilt * u.signum()).rotate(dir.perp())
+                    } else {
+                        Vec2::from_angle(tilt * first * 0.42).rotate(dir.perp() * side)
+                    };
+                    let pos = xz(join)
+                        + outward * (a.max.z + if inn { 5.05 } else { 5.25 + a.gap })
+                        - outward.perp() * a.door.x;
+                    let lot = Lot {
+                        id: stable(
+                            s.id ^ ((u as i32 + 12) as u64 + 100 + if side < 0. { 20 } else { 0 }),
+                            &a.name,
+                        ),
+                        model,
+                        pos: at(pos, join.y),
+                        yaw: -outward.perp().to_angle(),
+                        rate: 0.,
+                    };
+                    if !fits(self, s, &lot) {
+                        continue;
+                    }
+                    let Some(lot) = plot(w, self, lot) else {
+                        continue;
+                    };
+                    let end = lot.point(Vec2::new(a.door.x, a.max.z + 0.35));
+                    if (lot.pos.y - join.y).abs() > 0.2 * end.distance(xz(join))
+                        || !dry(w, xz(join), end, join.y, lot.pos.y)
+                        || (1..=8).any(|i| occupied(s, xz(join).lerp(end, i as f32 / 8.), 1.2))
+                    {
+                        continue;
+                    }
+                    s.roads.push(Road(
+                        join,
+                        at(end, lot.pos.y),
+                        if inn { 1.68 } else { 1.08 },
+                    ));
+                    s.lots.push(lot);
+                    break 'edge;
+                }
+            }
+        }
+        let mut forks = Vec::new();
+        for &(u, join) in trunk {
+            if u.abs() > 36. {
+                continue;
+            }
+            for side in [-1, 1] {
+                let k = hash(u as i32, h as i32, side);
+                let heading = dir.perp() * side as f32;
+                // Prefer a gap close to the square, then try junctions further out.
+                let rank = k % 32 + u.abs() as u32;
+                forks.push((rank, k, join, heading));
+            }
+        }
+        forks.sort_by_key(|r| r.0);
+        let mut starts: Vec<Vec2> = vec![];
+        let budget = 1 + ((h >> 16) % 2) as usize;
+        for (_, k, join, heading) in forks {
+            if s.lots.len() + 2 > self.capacity || starts.len() == budget {
+                break;
+            }
+            if starts.iter().any(|p| p.distance(xz(join)) < 16.) {
+                continue;
+            }
+            let veer = ((k >> 8) % 9) as f32 * 0.09 - 0.36;
+            let turn = if k & 1 == 0 { 1. } else { -1. };
+            let mut best = None;
+            let mut score = 0.;
+            for angle in [veer, 0., 0.46 * turn, -0.46 * turn] {
+                let mut lane = Vec::new();
+                let mut prev = join;
+                let mut cost = 0.;
+                for j in 1..=7 + (k >> 12) % 5 {
+                    let axis = Vec2::from_angle(angle + turn * (j as f32 - 3.).max(0.) * 0.069)
+                        .rotate(heading);
+                    let q = xz(prev) + axis * 4.;
+                    if q.distance(xz(s.center)) > 51.
+                        || (1..=4).any(|i| {
+                            let v = xz(prev) + axis * i as f32;
+                            occupied(s, v, 2.1)
+                                || (j >= 3 && s.roads.iter().any(|r| r.nearest(v).0 < r.2 + 2.))
+                        })
+                    {
+                        break;
+                    }
+                    let y = w.sample_at(q.x, q.y).x;
+                    if (y - prev.y).abs() > 0.86 || !dry(w, xz(prev), q, prev.y, y) {
+                        break;
+                    }
+                    cost += (y - prev.y).abs();
+                    let end = at(q, y);
+                    lane.push(Road(prev, end, 1.26));
+                    prev = end;
+                    if j < 5 || (j % 2 == 0 && j < 7) {
+                        continue;
+                    }
+                    let radius = 2.75 + ((k >> 4) % 6) as f32 * 0.16;
+                    if occupied(s, q, radius + 1.)
+                        || !(0..12).all(|i| {
+                            let v =
+                                q + Vec2::from_angle(i as f32 * std::f32::consts::PI / 6.) * radius;
+                            let z = w.sample_at(v.x, v.y).x;
+                            z > w.channel(v.x, v.y).x + 0.3 && (z - y).abs() < 0.6
+                        })
+                    {
+                        continue;
+                    }
+                    let mut trial = s.clone();
+                    trial.roads.extend_from_slice(&lane);
+                    trial.roads.push(Road(end, end, radius));
+                    let mut homes = 0;
+                    let aims = [0., 1.78 * turn, -1.78 * turn];
+                    for (n, az) in aims.into_iter().enumerate() {
+                        if trial.lots.len() >= self.capacity {
+                            break;
+                        }
+                        let key = hash(n as i32, k as i32, 58);
+                        let outward =
+                            Vec2::from_angle(az + ((key % 9) as f32 - 4.) * 0.045).rotate(axis);
+                        let yaw = -outward.perp().to_angle();
+                        let roles = if n == 0 {
+                            ["home", "work", "utility"]
+                        } else if n == 1 && homes > 0 {
+                            ["work", "utility", "home"]
+                        } else {
+                            ["home", "utility", "work"]
+                        };
+                        'parcel: for role in roles {
+                            let mut choices: Vec<_> = self
+                                .assets
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, a)| {
+                                    a.role == role
+                                        && trial.lots.iter().filter(|v| v.model == *i).count()
+                                            < a.limit
+                                })
+                                .collect();
+                            choices.sort_by_key(|(i, _)| {
+                                (
+                                    trial.lots.iter().filter(|v| v.model == *i).count(),
+                                    hash(*i as i32, key as i32, 12),
+                                )
+                            });
+                            for (model, a) in choices {
+                                let distance =
+                                    a.max.z + radius + a.gap + 0.23 * (1 + key % 7) as f32;
+                                let center = q + outward * distance - outward.perp() * a.door.x;
+                                if center.distance(xz(s.center)) > 66. {
+                                    continue;
+                                }
+                                let lot = Lot {
+                                    id: stable(s.id ^ ((key as u64) << 16), &a.name),
+                                    model,
+                                    pos: at(center, y),
+                                    yaw,
+                                    rate: 0.,
+                                };
+                                if !fits(self, &trial, &lot) {
+                                    continue;
+                                }
+                                let Some(lot) = plot(w, self, lot) else {
+                                    continue;
+                                };
+                                let step = lot.point(Vec2::new(a.door.x, a.max.z + 0.35));
+                                if (lot.pos.y - y).abs() > 0.19 * step.distance(q)
+                                    || !dry(w, q, step, y, lot.pos.y)
+                                    || (1..=8).any(|v| {
+                                        occupied(&trial, q.lerp(step, v as f32 / 8.), 1.33)
+                                    })
+                                {
+                                    continue;
+                                }
+                                trial.roads.push(Road(end, at(step, lot.pos.y), 0.94));
+                                trial.lots.push(lot);
+                                homes += usize::from(role == "home");
+                                break 'parcel;
+                            }
+                        }
+                    }
+                    let count = trial.lots.len() - s.lots.len();
+                    if count < 2 || homes == 0 {
+                        continue;
+                    }
+                    let value = count as f32 * 6. - cost - j as f32 * 0.17;
+                    if value > score {
+                        score = value;
+                        best = Some(trial)
+                    }
+                    if count == 3 {
+                        break;
+                    }
+                }
+                if best.is_some() {
+                    break;
+                }
+            }
+            if let Some(trial) = best {
+                *s = trial;
+                starts.push(xz(join))
             }
         }
     }
