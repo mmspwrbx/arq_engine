@@ -56,7 +56,17 @@ partial class Studio {
      Rejected(()=>session.Render(bad,-3,0,0,1),"compile");
      Shot(name+"-rollback",session.Render(b,-3,0,0,1));
      if(!File.ReadAllBytes(Kit+"/"+name+"-B.png").SequenceEqual(File.ReadAllBytes(Kit+"/"+name+"-rollback.png")))throw new Exception("Last good frame changed");
-     var tex=b.Copy();string key=tex.Maps.Keys.Last();tex.Maps[key]=archive.Images.FindIndex(x=>x.Layers==1&&x.W>=512&&x!=archive.Images[b.Maps[key]]);Shot("map-swap",session.Render(tex,-3,0,0,1));
+     bool changed=false;
+     foreach(string key in b.Maps.Keys.Where(k=>b.Maps[k]>0).OrderByDescending(k=>int.Parse(k))){
+      var tex=b.Copy();
+      int old=b.Maps[key];
+      tex.Maps[key]=Enumerable.Range(0,archive.Images.Count).Last(k=>k<old&&archive.Images[k].Layers==1&&archive.Images[k].Format==5);
+      Shot("map-swap",session.Render(tex,-3,0,0,1));
+      if(!File.ReadAllBytes(Kit+"/"+name+"-B.png").SequenceEqual(File.ReadAllBytes(Kit+"/map-swap.png"))){
+       Console.WriteLine("Texture changed pixels   b"+key+"   "+old+" -> "+tex.Maps[key]);changed=true;break;
+      }
+     }
+     if(!changed)throw new Exception("No visible texture replacement");
     }
     Shot(name+"-sphere",session.Render(b,-1,.3,.2,1));
     if(e==entries[0]){
