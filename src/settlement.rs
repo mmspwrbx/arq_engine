@@ -188,12 +188,14 @@ impl Plan {
         (y, trail)
     }
     pub fn clears(&self, c: &Kit, p: Vec2, m: f32) -> bool {
-        self.roads.iter().any(|r| r.nearest(p).0 < r.2 + m)
-            || self.lots.iter().any(|l| {
-                let a = &c.assets[l.model];
-                let v = l.local(p);
-                v.distance(v.clamp(xz(a.min), xz(a.max))) < m + 0.38
-            })
+        self.roads.iter().any(|r| r.nearest(p).0 < r.2 + m) || self.clears_lot(c, p, m)
+    }
+    fn clears_lot(&self, c: &Kit, p: Vec2, m: f32) -> bool {
+        self.lots.iter().any(|l| {
+            let a = &c.assets[l.model];
+            let v = l.local(p);
+            v.distance(v.clamp(xz(a.min), xz(a.max))) < m + 0.38
+        })
     }
 }
 type Cell = Arc<OnceLock<Result<Arc<Plan>, &'static str>>>;
@@ -687,6 +689,25 @@ impl Patch {
         }
         (y, wear)
     }
+    // Grass cells cover 2 x 2 m. The per-blade trail mask follows the dirt
+    // shader; dropping whole cells here left stepped, asymmetric verges.
+    pub fn clear_grass(&self, center: Vec2) -> bool {
+        self.decks.iter().any(|r| {
+            // Project the whole cell onto the deck axes. Stop at the
+            // abutment rather than clearing a circle beyond the bridge.
+            let axis = xz(r.1 - r.0);
+            let dir = axis.normalize();
+            let radius = dir.x.abs() + dir.y.abs();
+            let q = center - xz(r.0);
+            let along = q.dot(dir);
+            along > -radius
+                && along < axis.length() + radius
+                && q.perp_dot(dir).abs() < r.2 + radius
+        }) || self.plans.iter().any(|s| {
+            (xz(s.center) - center).abs().max_element() < 88.
+                && s.clears_lot(self.kit.unwrap(), center, 1.4)
+        })
+    }
     pub fn clear(&self, p: Vec2, r: f32) -> bool {
         self.links
             .iter()
@@ -847,9 +868,7 @@ impl Patch {
             let q = p - xz(road.0);
             let dir = axis.normalize();
             let t = q.dot(dir);
-            if (-0.12..=axis.length() + 0.12).contains(&t)
-                && q.perp_dot(dir).abs() <= 1.59
-            {
+            if (-0.12..=axis.length() + 0.12).contains(&t) && q.perp_dot(dir).abs() <= 1.59 {
                 y = y.max(road.0.y);
             }
         }
@@ -926,6 +945,23 @@ impl Patch {
         }
         p
     }
+}
+
+#[test]
+fn trail_verges_use_the_wear_mask_instead_of_removing_grass_cells() {
+    let mut patch = Patch::default();
+    let road = Road(Vec3::ZERO, Vec3::Z * 10., 1.25);
+    patch.links.push(road.clone());
+    let edge = Vec2::new(1.25, 5.);
+    assert!(patch.clear(edge, 1.7)); // tree clearance stays independent
+    assert!(!patch.clear_grass(edge));
+    assert_eq!(patch.sample(Vec2::Y * 5., 2.), (2., 1.));
+    assert!((patch.sample(edge, 2.).1 - 0.5).abs() < 0.001);
+    assert_eq!(patch.sample(edge + Vec2::X, 2.).1, 0.);
+    patch.decks.push(road);
+    assert!(patch.clear_grass(Vec2::Y * 5.));
+    assert!(patch.clear_grass(Vec2::new(1.9, 0.5)));
+    assert!(!patch.clear_grass(Vec2::new(0., -1.1)));
 }
 
 // Evaluate extensions independently. Never backtrack or discard a valid dry core.

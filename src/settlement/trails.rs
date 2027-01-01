@@ -5,6 +5,10 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 const STEP: f32 = 17.; // includes the natural shallow strips every 102 metres
 const DETOUR: f32 = 360.;
+const FORD: f32 = 0.42;
+const MAX_DECK: f32 = 64.;
+const FREEBOARD: f32 = 1.12;
+const PILE_REACH: f32 = 4.4;
 type Key = (i32, u64, u64);
 #[derive(Clone)]
 pub(super) struct Link {
@@ -156,9 +160,14 @@ impl Kit {
         let mut rejected = HashSet::new();
         let mut samples = HashMap::new();
         let mut checked = HashMap::new();
+        let mut deep = self.bay().is_some();
+        let mut spans = HashMap::new();
         // Only sample every metre on the winning corridor. Reject and retry
         // shortcuts over ravines or water missed by the coarse lattice.
-        for _ in 0..12 {
+        // Fall back to the original ford search if no deep proposal fits.
+        let proposals = if deep { 10 } else { 0 };
+        for attempt in 0..proposals + 12 {
+            deep &= attempt < proposals;
             let mut queue = BinaryHeap::new();
             let mut cost = HashMap::new();
             let mut parent = HashMap::new();
@@ -179,7 +188,7 @@ impl Kit {
                     break;
                 }
                 let p = point(k);
-                let (y, _) = *samples.entry(k).or_insert_with(|| sample(w, p));
+                let (y, start_depth) = *samples.entry(k).or_insert_with(|| sample(w, p));
                 for (dx, dz) in [
                     (-1, 0),
                     (1, 0),
@@ -190,16 +199,47 @@ impl Kit {
                     (-1, -1),
                     (1, -1),
                 ] {
-                    let j = (k.0 + dx, k.1 + dz);
-                    let q = point(j);
+                    let mut j = (k.0 + dx, k.1 + dz);
+                    let mut q = point(j);
+                    let (mut h, mut depth) = *samples.entry(j).or_insert_with(|| sample(w, q));
+                    // A bridge is a single straight graph edge. Never let the
+                    // search turn midstream or use the bed as a walking node.
+                    let mut extra = 0.;
+                    if depth > FORD {
+                        if !deep || start_depth > -0.5 {
+                            continue;
+                        }
+                        let water = h + depth;
+                        let mut deepest = depth;
+                        for step in 2..=5 {
+                            j = (k.0 + dx * step, k.1 + dz * step);
+                            q = point(j);
+                            (h, depth) = *samples.entry(j).or_insert_with(|| sample(w, q));
+                            deepest = deepest.max(depth);
+                            if depth <= -0.5 || deepest > PILE_REACH - FREEBOARD {
+                                break;
+                            }
+                        }
+                        if depth > -0.5
+                            || deepest > PILE_REACH - FREEBOARD
+                            || p.distance(q) > MAX_DECK + 2. * STEP
+                        {
+                            continue;
+                        }
+                        // Prefer shorter spans and banks of similar elevation.
+                        extra = 24.
+                            + 0.84 * p.distance(q)
+                            + 4. * deepest
+                            + 3. * (y - h).abs()
+                            + (y + h - 2. * water).abs();
+                    }
                     let t = ((q - u).dot(v - u) / (v - u).length_squared()).clamp(0., 1.);
                     if q.distance(u.lerp(v, t)) > DETOUR || rejected.contains(&(k, j)) {
                         continue;
                     }
-                    let (h, depth) = *samples.entry(j).or_insert_with(|| sample(w, q));
                     let len = p.distance(q);
                     let slope = (h - y).abs() / len;
-                    if depth > 0.42 || slope > 0.44 {
+                    if slope > 0.44 {
                         continue;
                     }
                     let bend = if parent
@@ -212,7 +252,8 @@ impl Kit {
                     };
                     let next = g
                         + ((len * (1. + 9. * slope * slope + if depth > -0.25 { 1.6 } else { 0. })
-                            + bend)
+                            + bend
+                            + extra)
                             * 100.) as i32;
                     if next >= *cost.get(&j).unwrap_or(&i32::MAX) {
                         continue;
@@ -222,14 +263,32 @@ impl Kit {
                     queue.push(Reverse((next + (q.distance(v) * 115.) as i32, next, j)));
                 }
             }
-            let Some(mut k) = found else { break };
+            let Some(mut k) = found else {
+                if deep {
+                    deep = false;
+                    continue;
+                }
+                break;
+            };
             let mut path = vec![ends.iter().find(|e| e.0 == k).unwrap().1, point(k)];
+            let mut crossings = Vec::new();
             let mut ok = true;
             while let Some(&j) = parent.get(&k) {
-                if !*checked
-                    .entry((j, k))
-                    .or_insert_with(|| field.safe(point(j), point(k)))
-                {
+                let long = (j.0 - k.0).abs().max((j.1 - k.1).abs()) > 1;
+                let pass = if long {
+                    let span = spans
+                        .entry((j, k))
+                        .or_insert_with(|| field.bridge(point(j), point(k)));
+                    if let Some(deck) = span {
+                        crossings.push((path.len(), deck.clone()));
+                    }
+                    span.is_some()
+                } else {
+                    *checked
+                        .entry((j, k))
+                        .or_insert_with(|| field.safe(point(j), point(k)))
+                };
+                if !pass {
                     rejected.insert((j, k));
                     rejected.insert((k, j));
                     ok = false;
@@ -242,34 +301,68 @@ impl Kit {
             }
             path.push(starts.iter().find(|e| e.0 == k).unwrap().1);
             path.reverse();
-            // Break up straight grid runs without introducing discontinuities
-            // where two routes use the same valley. Leave street links fixed.
-            for i in 2..path.len().saturating_sub(2) {
-                let p = path[i];
-                let phase = (w.seed & 1023) as f32;
-                let q = p + Vec2::new(
-                    3.8 * (p.y * 0.055 + p.x * 0.018 + phase).sin(),
-                    3.8 * (p.x * 0.069 - p.y * 0.024 - phase).cos(),
-                );
-                if field.safe(path[i - 1], q) && field.safe(q, path[i + 1]) {
-                    path[i] = q;
+            // Smooth dry runs separately so neither shore can drift off its
+            // tested position or turn a straight bridge into a curved one.
+            let mut links = vec![];
+            let mut first = 0;
+            for (index, mut crossing) in crossings.into_iter().rev() {
+                let end = path.len() - index;
+                // Cut the grid corner before the bend when a dry shortcut
+                // exists. Don't move a shared anchor of consecutive bridges.
+                if end > first + 1 {
+                    while !crossing[1].deck
+                        && field.passable(path[end - 2], xz(crossing[0].road.1), 0.)
+                    {
+                        path[end - 1] = xz(crossing.remove(0).road.1);
+                    }
                 }
-            }
-            // Round corners only if the cut is itself passable.
-            let mut line = vec![path[0]];
-            for trio in path.windows(3) {
-                let p = trio[1].lerp(trio[0], 0.29);
-                let q = trio[1].lerp(trio[2], 0.29);
-                if field.safe(p, q) {
-                    line.extend([p, q]);
-                } else {
-                    line.push(trio[1]);
+                if end + 1 < path.len() && path[end].distance(path[end + 1]) < STEP * 1.5 {
+                    while !crossing[crossing.len() - 2].deck
+                        && field.passable(xz(crossing.last().unwrap().road.0), path[end + 1], 0.)
+                    {
+                        path[end] = xz(crossing.pop().unwrap().road.0);
+                    }
                 }
+                links.extend(self.finish(&field, &mut path[first..end]));
+                links.extend(crossing);
+                first = end;
             }
-            line.push(*path.last().unwrap());
-            return self.crossings(w, &line);
+            links.extend(self.finish(&field, &mut path[first..]));
+            return links;
         }
         vec![]
+    }
+    fn finish<B: Biome>(&self, field: &Field<B>, path: &mut [Vec2]) -> Vec<Link> {
+        if path.len() < 2 {
+            return vec![];
+        }
+        let w = field.w;
+        // Break up straight grid runs without introducing discontinuities
+        // where two routes use the same valley. Leave street links fixed.
+        for i in 2..path.len().saturating_sub(2) {
+            let p = path[i];
+            let phase = (w.seed & 1023) as f32;
+            let q = p + Vec2::new(
+                3.8 * (p.y * 0.055 + p.x * 0.018 + phase).sin(),
+                3.8 * (p.x * 0.069 - p.y * 0.024 - phase).cos(),
+            );
+            if field.safe(path[i - 1], q) && field.safe(q, path[i + 1]) {
+                path[i] = q;
+            }
+        }
+        // Round corners only if the cut is itself passable.
+        let mut line = vec![path[0]];
+        for trio in path.windows(3) {
+            let p = trio[1].lerp(trio[0], 0.29);
+            let q = trio[1].lerp(trio[2], 0.29);
+            if field.safe(p, q) {
+                line.extend([p, q]);
+            } else {
+                line.push(trio[1]);
+            }
+        }
+        line.push(*path.last().unwrap());
+        self.crossings(w, &line)
     }
     pub(super) fn bay(&self) -> Option<usize> {
         self.assets
@@ -360,14 +453,14 @@ impl Kit {
             let half = unit * n * 0.5;
             let left = mid - axis * half;
             let right = mid + axis * half;
-            let height = water + 1.12;
+            let height = water + FREEBOARD;
             if start < half - a.distance(b) * 0.5
                 || distance - finish < half - a.distance(b) * 0.5
                 || [left, right].iter().any(|&p| sample(w, p).1 > 0.)
                 || (0..=(half * 2.).ceil() as i32).any(|i| {
                     let p = left + axis * i as f32;
                     let (h, d) = sample(w, p);
-                    h < height - 4.4 || h > height + 1.45 || h + d > height - 0.55
+                    h < height - PILE_REACH || h > height + 1.45 || h + d > height - 0.55
                 })
             {
                 continue;
@@ -445,22 +538,166 @@ impl<B: Biome> Field<'_, B> {
         }
         gates
     }
+    fn occupied(&self, p: Vec2, margin: f32) -> bool {
+        self.sites.iter().any(|s| {
+            p.distance_squared(xz(s.center)) < 95. * 95.
+                && s.lots
+                    .iter()
+                    .any(|l| l.distance(&self.kit.assets[l.model], p) < margin)
+        })
+    }
+
+    // The grid picks a corridor, not the exact bridge axis. Compare nearby
+    // parallel sections, including the cost of bending both trails on land.
+    fn bridge(&self, a: Vec2, b: Vec2) -> Option<Vec<Link>> {
+        let axis = (b - a).normalize();
+        let mut best = None;
+        let mut cost = f32::INFINITY;
+        for offset in [0., 3., -3., 6., -6., 9., -9., 12., -12., 15., -15.] {
+            let shift = axis.perp() * offset;
+            let Some(deck) = self.span(a + shift, b + shift) else {
+                continue;
+            };
+            let mut score = 3. * deck.0.distance(deck.1);
+            // Avoid landing on a spit or in the mouth of a tributary.
+            for bank in [xz(deck.0), xz(deck.1)] {
+                for side in [-6., -3., 3., 6.] {
+                    let (_, d) = sample(self.w, bank + axis.perp() * side);
+                    score += 12. * (d + 0.35).clamp(0., 1.);
+                }
+            }
+            let Some(mut links) = self.approach(a, deck.0, axis, offset) else {
+                continue;
+            };
+            let Some(exit) = self.approach(b, deck.1, -axis, offset) else {
+                continue;
+            };
+            score += links
+                .iter()
+                .chain(&exit)
+                .map(|l| l.road.0.distance(l.road.1))
+                .sum::<f32>();
+            if score < cost {
+                cost = score;
+                links.push(Link {
+                    road: deck,
+                    deck: true,
+                });
+                for mut l in exit.into_iter().rev() {
+                    std::mem::swap(&mut l.road.0, &mut l.road.1);
+                    links.push(l);
+                }
+                best = Some(links);
+            }
+        }
+        best
+    }
+
+    // A quadratic approach finishes tangent to the deck, on dry ground.
+    fn approach(&self, a: Vec2, bank: Vec3, axis: Vec2, offset: f32) -> Option<Vec<Link>> {
+        let reach = (xz(bank) - a).dot(axis);
+        let ctrl = xz(bank) - axis * (reach * 0.7).min(7.);
+        let steps = if offset == 0. { 1 } else { 4 };
+        let mut links = Vec::with_capacity(steps);
+        let mut prev = at(a, sample(self.w, a).0);
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let p = a.lerp(ctrl, t).lerp(ctrl.lerp(xz(bank), t), t);
+            let next = if i == steps {
+                bank
+            } else {
+                at(p, sample(self.w, p).0)
+            };
+            if !self.passable(xz(prev), xz(next), 0.) {
+                return None;
+            }
+            links.push(Link {
+                road: Road(prev, next, 1.25),
+                deck: false,
+            });
+            prev = next;
+        }
+        Some(links)
+    }
+
+    fn span(&self, a: Vec2, b: Vec2) -> Option<Road> {
+        let length = a.distance(b);
+        let dir = (b - a) / length;
+        let mut first = length;
+        let mut last = 0.;
+        let mut water = f32::MIN;
+        let mut deep = false;
+        let n = (length / 0.75).ceil() as usize;
+        for i in 0..=n {
+            let s = length * i as f32 / n as f32;
+            let p = a + dir * s;
+            if self.occupied(p, 2.4) {
+                return None;
+            }
+            let (h, d) = sample(self.w, p);
+            if d <= 0. {
+                continue;
+            }
+            // A lake, a winding reach with an island or a waterfall is not
+            // a single river span. Only a flowing channel qualifies.
+            if d > FORD {
+                if self.w.water_dist(p.x, p.y).x > 0. && self.w.channel(p.x, p.y).y > 0. {
+                    return None;
+                }
+                deep = true;
+            }
+            if first <= last && s - last > 2. {
+                return None;
+            }
+            first = first.min(s);
+            last = s;
+            water = water.max(h + d);
+        }
+        let unit = self.kit.assets[self.kit.bay()?].max.z * 2.;
+        let span = ((last - first + 5.) / unit).ceil() * unit;
+        let start = (first + last - span) * 0.5;
+        let end = start + span;
+        if !deep || span > MAX_DECK || start < 0.5 || end > length - 0.5 {
+            return None;
+        }
+        let left = a + dir * start;
+        let right = a + dir * end;
+        let y = water + FREEBOARD;
+        // Check the whole width, including the actual pile axes, as an
+        // oblique crossing can have one dry corner and one submerged corner.
+        for i in 0..=span as usize {
+            let p = left + dir * i as f32;
+            for lateral in [-1.25, 0., 1.25] {
+                let (h, d) = sample(self.w, p + dir.perp() * lateral);
+                if h < y - PILE_REACH || h + d > y - 0.55 || h > y + 0.65 {
+                    return None;
+                }
+                if i == 0 || i == span as usize {
+                    if d > -0.18 || (h - y).abs() > 1.05 {
+                        return None;
+                    }
+                } else if i > 2 && i + 2 < span as usize && h > y - 0.35 {
+                    return None;
+                }
+            }
+        }
+        Some(Road(at(left, y), at(right, y), 1.6))
+    }
+
     fn safe(&self, a: Vec2, b: Vec2) -> bool {
+        self.passable(a, b, FORD)
+    }
+
+    fn passable(&self, a: Vec2, b: Vec2, max_depth: f32) -> bool {
         let count = (a.distance(b) / 1.35).ceil().max(1.) as i32;
         let mut prev = None;
         for i in 0..=count {
             let p = a.lerp(b, i as f32 / count as f32);
-            for s in &self.sites {
-                if p.distance_squared(xz(s.center)) < 95. * 95.
-                    && s.lots
-                        .iter()
-                        .any(|l| l.distance(&self.kit.assets[l.model], p) < 1.9)
-                {
-                    return false;
-                }
+            if self.occupied(p, 1.9) {
+                return false;
             }
             let (h, depth) = sample(self.w, p);
-            if depth > 0.42 || prev.is_some_and(|old| f32::abs(old - h) > 0.84) {
+            if depth > max_depth || prev.is_some_and(|old| f32::abs(old - h) > 0.84) {
                 return false;
             }
             prev = Some(h);

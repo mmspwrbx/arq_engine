@@ -589,7 +589,9 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                 group.retain(|v| !s.clears(Vec3::new(v[3], v[7], v[11]), margin));
             }
         }
-        if let Some(margin) = scatter_margin(m) {
+        if matches!(m, 1 | 31 | 32) {
+            group.retain(|v| !town.clear_grass(Vec2::new(v[3], v[11]) + Vec2::ONE));
+        } else if let Some(margin) = scatter_margin(m) {
             group.retain(|v| !town.clear(Vec2::new(v[3], v[11]), margin));
         }
         if group.is_empty() {
@@ -1270,7 +1272,7 @@ mod tests {
         for id in [0, 41, 42] {
             assert_eq!(scatter_margin(id), None);
         }
-        assert_eq!(scatter_margin(1), Some(1.7));
+        assert_eq!(scatter_margin(2), Some(1.7));
         assert_eq!(scatter_margin(40), Some(0.24));
     }
     #[test]
