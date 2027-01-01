@@ -8,6 +8,9 @@ use glam::{EulerRot, Mat4, Vec3, Vec4};
 use std::{collections::HashMap, ffi::CStr, fs, ptr, time::Instant};
 #[path = "canvas.rs"]
 mod canvas;
+#[cfg(feature = "editor")]
+#[path = "editor/mod.rs"]
+pub mod editor;
 #[path = "debug.rs"]
 mod debug;
 #[path = "fsr.rs"]
@@ -884,6 +887,11 @@ pub unsafe fn run<G: Project>(config: Launch) {
     if args.iter().any(|s| s == "nodof") {
         settings[7] = 0
     }
+    #[cfg(feature = "editor")]
+    if G::EDITOR {
+        (w, h) = (1600, 900);
+        settings[0] = 0;
+    }
     if manual || present {
         let (inst, window) = platform::open(
             &title,
@@ -982,6 +990,33 @@ pub unsafe fn run<G: Project>(config: Launch) {
     };
     if hwnd != 0 {
         chain = recreate(chain, &mut signals, &mut back, settings[2] != 0);
+    }
+    #[cfg(feature = "editor")]
+    if G::EDITOR {
+        drop(stream);
+        editor::session(
+            &mut g, &mut r, &content, &output, &args, hwnd, &sw,
+            &mut chain, &mut back, &mut signals, ready, recreate,
+        );
+        sw.destroy_swapchain(chain, None);
+        surface_api.destroy_surface(surface, None);
+        for (i, m) in g.images {
+            d.destroy_image_view(i.view, None);
+            d.destroy_image(i.im, None);
+            d.free_memory(m, None);
+        }
+        for b in g.buf {
+            d.destroy_buffer(b.b, None);
+            d.free_memory(b.mem, None);
+        }
+        d.destroy_semaphore(ready, None);
+        for done in signals {
+            d.destroy_semaphore(done, None);
+        }
+        d.destroy_command_pool(pool, None);
+        d.destroy_device(None);
+        instance.destroy_instance(None);
+        return;
     }
     let shadow = g.image(
         4096,

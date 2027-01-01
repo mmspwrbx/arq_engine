@@ -222,7 +222,7 @@ impl Canvas {
         self.alpha = 1.;
         self.shift = 0.;
     }
-    fn quad(&mut self, [x, y, w, h]: Color, uv: Color, l: Color, r: Color) {
+    pub(super) fn quad(&mut self, [x, y, w, h]: Color, uv: Color, l: Color, r: Color) {
         if self.count >= CAP || self.alpha <= 0. || w <= 0. || h <= 0. {
             return;
         }

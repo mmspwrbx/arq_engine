@@ -8,6 +8,8 @@ pub mod physics;
 pub mod ledges;
 pub use glam::{Mat4, Quat};
 mod render;
+#[cfg(feature = "editor")]
+pub use render::editor;
 pub mod sky;
 pub mod world;
 pub use glam::{Vec2, Vec3, Vec4};
@@ -16,6 +18,8 @@ use std::path::PathBuf;
 use world::{Biome, World};
 /// Per-project hooks. Methods must not depend on frame order or worker identity.
 pub trait Project: Biome {
+    #[cfg(feature = "editor")]
+    const EDITOR: bool = false;
     const SUPPORT_MODEL: Option<usize> = None;
     fn is_support(index: usize) -> bool {
         Self::SUPPORT_MODEL == Some(index)

@@ -11,3 +11,11 @@ bevy_ecs = { version = "=0.17.3", default-features = false, features = ["std","m
 bevy_tasks = { version = "=0.17.3", default-features = false, features = ["multi_threaded"] }
 [profile.release]
 debug = 0
+
+[features]
+editor = []
+
+[[bin]]
+name = "arq-editor"
+path = "tools/editor.rs"
+required-features = ["editor"]

@@ -118,6 +118,33 @@ static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0
 pub fn wheel() -> f32 {
     WHEEL.swap(0, std::sync::atomic::Ordering::Relaxed) as f32 / 120.
 }
+#[cfg(feature = "editor")]
+pub unsafe fn editor_input() -> Option<String> {
+    extern "system" {
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn PeekMessageW(msg: *mut Msg, h: H, a: u32, b: u32, r: u32) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+    }
+    let mut msg = Msg::default();
+    let mut text = String::new();
+    while PeekMessageW(&mut msg, 0, 0, 0, 1) != 0 {
+        match msg.id {
+            18 => return None,
+            522 => {
+                WHEEL.fetch_add((msg.w >> 16) as i16 as i32, std::sync::atomic::Ordering::Relaxed);
+            }
+            0x100 => { TranslateMessage(&msg); }
+            0x102 => {
+                if let Some(ch) = char::from_u32(msg.w as u32) { text.push(ch); }
+                continue;
+            }
+            _ => {}
+        }
+        DispatchMessageW(&msg);
+    }
+    Some(text)
+}
+
 pub unsafe fn pump() -> bool {
     let mut msg = Msg::default();
     while PeekMessageA(&mut msg, 0, 0, 0, 1) != 0 {
