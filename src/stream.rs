@@ -105,6 +105,31 @@ fn coarse(grid: &[Vec4], q: Vec2, stride: usize) -> f32 {
     );
     a + (b - a) * f.x + (c - a) * f.y + (f.x + f.y - 1.).max(0.) * (d + a - b - c)
 }
+impl crate::settlement::DetailPage<'_> {
+    pub fn count(&self, range: std::ops::Range<usize>) -> usize {
+        self.groups[range].iter().map(Vec::len).sum()
+    }
+    /// Move one instance within a compatible template family, retaining the
+    /// page's original instance count and the supplied seasonal metadata.
+    pub fn relocate(
+        &mut self,
+        from: usize,
+        to: usize,
+        point: Vec2,
+        scale: Vec3,
+        yaw: f32,
+        data: [f32; 4],
+    ) -> bool {
+        let q = point - self.origin;
+        if q.min_element() < 0. || q.max_element() >= 32. || self.groups[from].pop().is_none() {
+            return false;
+        }
+        let y = coarse(self.surface, q, 1);
+        let v = pose(Vec3::new(point.x,y,point.y),scale,yaw,data);
+        self.groups[to].insert(0,v);
+        true
+    }
+}
 // Retention from the one-metre terrain stencil. Opposing samples cancel
 // linear slopes. A hollow closed in both directions retains more water than a rut.
 fn retention(center: f32, l: f32, r: f32, u: f32, d: f32) -> f32 {
@@ -244,7 +269,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                 }
             }
             let local = Vec2::new(p.x, p.z) - origin;
-            if town.clear(Vec2::new(p.x,p.z),2.6){continue}
+            if town.clear(Vec2::new(p.x,p.z),2.6) || !Bm::keep_item(w, &town, &v) {continue}
             if near {
                 if let Some((axes, peak)) = Bm::drift_shape(&v) {
                     stamp(&mut grid[3 * CELLS..], origin, &v, axes, peak);
@@ -566,6 +591,13 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                 (sn(v.x) | (sn(v.y) << 9) | (((foam.clamp(0., 1.) * 63.).round() as u32) << 18))
                     as f32;
         }
+    }
+    if near {
+        let (surface, rest) = grid.split_at_mut(CELLS);
+        let (normal, rest) = rest.split_at_mut(CELLS);
+        Bm::dress(w, &mut crate::settlement::DetailPage {
+            patch: &town, origin, surface, normal, material: &mut rest[..CELLS], groups: &mut groups,
+        });
     }
     let mut poses = vec![];
     let mut parts = vec![];
@@ -1075,6 +1107,30 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detail_moves_stay_in_tile_and_preserve_budget() {
+        let patch = crate::settlement::Patch::default();
+        let grid = vec![Vec4::splat(2.); CELLS];
+        let mut material = grid.clone();
+        let mut groups = [vec![], vec![[0.; 16]], vec![]];
+        let mut page = crate::settlement::DetailPage {
+            patch: &patch,
+            origin: Vec2::splat(-32.),
+            surface: &grid,
+            normal: &grid,
+            material: &mut material,
+            groups: &mut groups,
+        };
+        assert!(!page.relocate(1, 2, Vec2::ZERO, Vec3::ONE, 0., [0.; 4]));
+        assert_eq!(page.count(1..2), 1);
+        let p = Vec2::new(-32., -0.5);
+        assert!(page.relocate(1, 2, p, Vec3::ONE, 0., [0.; 4]));
+        assert!(!page.relocate(1, 2, p, Vec3::ONE, 0., [0.; 4]));
+        assert_eq!(page.count(0..3), 1);
+        let v = groups[2][0];
+        assert_eq!([v[3], v[7], v[11]], [-32., 2., -0.5]);
+    }
+
     #[test]
     fn guarded_sites_are_owned_once_in_reverse_tile_order() {
         use crate::location::{Catalog, Template};

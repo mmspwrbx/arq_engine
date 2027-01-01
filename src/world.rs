@@ -371,6 +371,13 @@ pub trait Biome: Sized + 'static {
         rng.i(4) as usize
     }
     fn settlements() -> Option<&'static crate::settlement::Kit>{None}
+    /// Optional static instances, planned on the same patch for streaming and physics.
+    fn fixtures(_w: &World<Self>, _patch: &crate::settlement::Patch, _center: Vec2, _half: f32)
+        -> Vec<crate::settlement::Lot> { vec![] }
+    /// Finalize local material channels and redistribute existing scatter on a worker.
+    fn dress(_w: &World<Self>, _page: &mut crate::settlement::DetailPage<'_>) {}
+    /// Apply after planning. Site probes may themselves sample undecorated stands.
+    fn keep_item(_w: &World<Self>, _patch: &crate::settlement::Patch, _item: &Item) -> bool { true }
     fn locations()->Option<&'static crate::location::Catalog>{None}
     fn location_biome(_sample:Vec4)->u32{1}
     const RIVERBED: bool = false;

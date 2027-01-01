@@ -89,6 +89,7 @@ fn tile<G: Biome>(w: &World<G>, (x, z): Key, shape: fn(&Item) -> Option<Obstacle
         .filter(|v| key(v.pos) == (x, z))
         .filter(|v| v.id >= 10 || !site.is_some_and(|s| s.clears(v.pos, 2.)))
         .filter(|v|!town.clear(crate::settlement::xz(v.pos),2.6))
+        .filter(|v| G::keep_item(w, &town, v))
         .filter_map(shape)
         .collect();
     if let Some(s) = site {

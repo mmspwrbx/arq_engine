@@ -394,9 +394,10 @@ impl Meshes {
             first += batch.len()
         }
     }
-    pub unsafe fn draw(&self, g: &Gpu, vp: Mat4, eye: Vec3, shadow: bool) {
+    pub unsafe fn draw(&self, g: &Gpu, vp: Mat4, eye: Vec3, shadow: bool) -> i32 {
+        let mut submitted = 0;
         if self.draws.is_empty() {
-            return;
+            return 0;
         }
         let (d, c) = (&g.d, g.c);
         let bind = vk::PipelineBindPoint::GRAPHICS;
@@ -438,8 +439,10 @@ impl Meshes {
             }
             d.cmd_bind_vertex_buffers(c, 0, &[*b, self.instances], &[p.v, 0]);
             d.cmd_bind_index_buffer(c, *b, p.i, vk::IndexType::UINT32);
-            d.cmd_draw_indexed(c, p.n[lod], count, 0, 0, first)
+            d.cmd_draw_indexed(c, p.n[lod], count, 0, 0, first);
+            submitted += 1;
         }
+        submitted
     }
     pub unsafe fn release(self, d: &Device) {
         d.destroy_pipeline(self.pipe, None);

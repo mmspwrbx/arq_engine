@@ -3056,6 +3056,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             dc += actor_frame.views.len() as i32 * 7;
             dc += skin.as_ref().map_or(0, |s| s.extra_draws() as i32);
         }
+        let mut static_calls = 0;
         let mut prim = 2u64;
         for list in &mut visible_lists {
             list.clear();
@@ -3347,7 +3348,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     pass.draw(&g, matrices[k as usize + 2], pos, true);
                     bind_world();
                 }
-                if let Some(pass)=&meshes{pass.draw(&g,matrices[k as usize+2],pos,true);bind_world();}
+                if let Some(pass)=&meshes{static_calls+=pass.draw(&g,matrices[k as usize+2],pos,true);bind_world();}
                 stamp(9 + k as u32);
             }
             d.cmd_end_rendering(c);
@@ -3397,7 +3398,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             render(-1, false);
             full(sky);
             draw_skin(-1);
-            if let Some(pass)=&meshes{pass.draw(&g,proj*view,pos,false);}
+            if let Some(pass)=&meshes{static_calls+=pass.draw(&g,proj*view,pos,false);}
             if let Some(pass) = &locations { pass.draw(&g, proj*view, pos, false); }
             #[cfg(feature="editor")]
             if let Some(host)=&mut studio{host.draw(&g,proj*view,w,h);}
@@ -3739,6 +3740,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             submitted = elapsed();
         }
         let fence_cycles = platform::cycles();
+        dc += static_calls;
         let cpu = begin.elapsed().as_secs_f64() * 1000.;
         {
             d.wait_for_fences(&[fence], true, u64::MAX).unwrap();

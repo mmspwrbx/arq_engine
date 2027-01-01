@@ -95,7 +95,7 @@ impl Lot {
     pub fn socket_id(&self, key: &str) -> u64 {
         stable(self.id, key)
     }
-    fn distance(&self, a: &Asset, p: Vec2) -> f32 {
+    pub fn distance(&self, a: &Asset, p: Vec2) -> f32 {
         let mut hi = xz(a.max);
         let mut lo = xz(a.min);
         if a.role == "flow" {
@@ -124,7 +124,7 @@ fn at(p: Vec2, h: f32) -> Vec3 {
 #[derive(Clone, Debug)]
 pub struct Road(pub Vec3, pub Vec3, pub f32);
 impl Road {
-    fn nearest(&self, p: Vec2) -> (f32, f32) {
+    pub fn nearest(&self, p: Vec2) -> (f32, f32) {
         let ab = xz(self.1 - self.0);
         let t = ((p - xz(self.0)).dot(ab) / ab.length_squared().max(0.0001)).clamp(0., 1.);
         let a = self.0.lerp(self.1, t);
@@ -607,8 +607,19 @@ fn plot<B: Biome>(w: &World<B>, c: &Kit, mut l: Lot) -> Option<Lot> {
     Some(l)
 }
 
+/// Borrowed 33 × 33 near grid. Material, surface and normal use the same
+/// vertex order. Scatter is still grouped by template, before final culling.
+pub struct DetailPage<'a> {
+    pub patch: &'a Patch,
+    pub origin: Vec2,
+    pub surface: &'a [crate::Vec4],
+    pub normal: &'a [crate::Vec4],
+    pub material: &'a mut [crate::Vec4],
+    pub(crate) groups: &'a mut [Vec<[f32; 16]>],
+}
+
 #[derive(Default)]
-pub(crate) struct Patch {
+pub struct Patch {
     kit: Option<&'static Kit>,
     plans: Vec<Arc<Plan>>,
     links: Vec<Road>,
@@ -616,6 +627,15 @@ pub(crate) struct Patch {
     bays: Vec<Lot>,
 }
 impl Patch {
+    pub fn routes(&self) -> &[Road] {
+        &self.links
+    }
+    pub fn spans(&self) -> &[Road] {
+        &self.decks
+    }
+    pub fn sites(&self) -> &[Arc<Plan>] {
+        &self.plans
+    }
     pub fn new<B: Biome>(w: &World<B>, p: Vec2, r: f32) -> Self {
         let kit = B::settlements();
         let mut links = vec![];
@@ -644,13 +664,18 @@ impl Patch {
                 decks.push(road);
             }
         }
-        Self {
+        let mut patch = Self {
             kit,
             links,
             decks,
             bays,
             plans: kit.map_or_else(Vec::new, |c| c.nearby(w, p, r)),
+        };
+        if kit.is_some() && r <= 136. {
+            let extra = B::fixtures(w, &patch, p, r);
+            patch.bays.extend(extra);
         }
+        patch
     }
     pub fn bridge_lots(self, origin: Vec2) -> Vec<Lot> {
         self.bays
@@ -920,27 +945,25 @@ impl Patch {
                 }
             }
         }
-        for s in &self.plans {
-            for l in &s.lots {
-                if (xz(p - l.pos)).abs().max_element() > 20. {
+        for l in self.plans.iter().flat_map(|s| &s.lots).chain(&self.bays) {
+            if (xz(p - l.pos)).abs().max_element() > 20. {
+                continue;
+            }
+            let a = &self.kit.unwrap().assets[l.model];
+            if p.y > l.pos.y + a.max.y {
+                continue;
+            }
+            let mut v = l.local(xz(p));
+            for &[x, z, u, w] in &a.walls {
+                let d = [v.x - x + r, u + r - v.x, v.y - z + r, w + r - v.y];
+                if d.iter().any(|t| *t <= 0.) {
                     continue;
                 }
-                let a = &self.kit.unwrap().assets[l.model];
-                if p.y > l.pos.y + a.max.y {
-                    continue;
-                }
-                let mut v = l.local(xz(p));
-                for &[x, z, u, w] in &a.walls {
-                    let d = [v.x - x + r, u + r - v.x, v.y - z + r, w + r - v.y];
-                    if d.iter().any(|t| *t <= 0.) {
-                        continue;
-                    }
-                    let i = (0..4).min_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
-                    v += [-Vec2::X, Vec2::X, -Vec2::Y, Vec2::Y][i] * d[i];
-                    let q = l.point(v);
-                    p.x = q.x;
-                    p.z = q.y;
-                }
+                let i = (0..4).min_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
+                v += [-Vec2::X, Vec2::X, -Vec2::Y, Vec2::Y][i] * d[i];
+                let q = l.point(v);
+                p.x = q.x;
+                p.z = q.y;
             }
         }
         p
