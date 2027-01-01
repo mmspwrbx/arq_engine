@@ -73,6 +73,7 @@ struct Tile {
 fn tile<G: Biome>(w: &World<G>, (x, z): Key, shape: fn(&Item) -> Option<Obstacle>) -> Tile {
     let origin = [x * 32, z * 32];
     let town=crate::settlement::Patch::new(w,Vec2::new(origin[0] as f32+16.,origin[1] as f32+16.),18.);
+    town.prepare_faces(Vec2::new(origin[0] as f32+16.,origin[1] as f32+16.));
     let mut grid = Vec::with_capacity(1089);
     for j in 0..33 {
         for i in 0..33 {
@@ -184,6 +185,12 @@ impl Neighborhood {
     }
     pub fn count(&self) -> usize {
         self.tiles.len()
+    }
+    /// Visit nearby static triangles for a short camera sweep in resident tiles.
+    pub fn settlement_faces(&self, lo: Vec3, hi: Vec3, emit: impl FnMut([Vec3; 3])) {
+        if let Some(tile) = self.tiles.get(&key((lo + hi) * 0.5)) {
+            tile.town.faces(lo, hi, emit);
+        }
     }
     pub fn obstacles(&self) -> impl Iterator<Item = &Obstacle> {
         self.tiles.values().flat_map(|t| t.obs.iter())

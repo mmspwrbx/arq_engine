@@ -62,7 +62,7 @@ void main(){
     bool baked=pigment.a>0.;
     float value=dot(sampled-pigment.rgb,vec3(.24,.67,.09));
     vec3 paint=baked?pigment.rgb+detail*.64*clamp(value,-.063,.063):sampled;
-    float ao=baked?mix(.55,1.,pigment.a):1.;
+    float ao=baked?mix(.47,1.,pigment.a):1.;
     float foot=1.-smoothstep(.0,1.,elevation);
     float pane=(1.-smoothstep(.35,.52,surface.x))*(1.-hasNormal);
     float night=v.sun.w,cloud=clamp(env[3].x,0.,1.);
@@ -74,24 +74,51 @@ void main(){
     sky+=vec3(.09,.084,.035)*(1.-up);
     vec3 light=mix(sky,vec3(.095,.17,.29),night)+direct*vec3(1.05,.92,.72);
     light=mix(light,vec3(.55,.63,.73)*(1.-night*.78),cloud*.48);
-    // Soft mineral washes and broken strokes. Fade narrow marks before
-    // they become smaller than a pixel, even on steeply foreshortened trim.
+    // Metre-scale strokes follow the grain of each timber. Use derivatives
+    // of the undistorted basis so seams and thin slivers do not sparkle.
     float broad=wash(brush.xy*1.35);
-    float fleck=wash(brush.xy*10.+broad)*detail;
-    float grain=wash(brush.zw*vec2(36.,2.8)+vec2(.55*broad,0.));
-    grain*=1.-smoothstep(.38,1.3,36.*fwidth(brush.z));
-    float timber=smoothstep(.065,.17,paint.r-paint.b)*(1.-smoothstep(.56,.74,paint.r));
+    float footprint=max(length(dFdx(vertex)),length(dFdy(vertex)));
+    float coarse=1.-smoothstep(.028,.085,footprint);
+    float fine=1.-smoothstep(.005,.024,footprint);
+    float micro=1.-smoothstep(.002,.009,footprint);
+    float timber=smoothstep(.058,.155,paint.r-paint.b)*(1.-smoothstep(.60,.755,paint.r));
     float chalk=smoothstep(.62,.81,paint.g);
-    paint*=vec3(1.022,.995,.961);
-    paint*=1.+.112*broad+.094*fleck+.225*timber*grain;
-    paint*=mix(vec3(1.),vec3(.996,.935,.906),timber);
-    paint=mix(paint,paint*vec3(1.17,1.155,1.12),chalk);
+    float clay=smoothstep(.13,.25,paint.r-paint.g)*smoothstep(.55,.74,paint.r);
+    float footShade=(1.-smoothstep(.02,.62,elevation+.11*broad))*hasNormal;
+    vec2 uv=brush.zw;
+    vec2 patchUV=vec2(uv.x+.31*uv.y,uv.y-.18*uv.x);
+    float cloudlet=wash(patchUV*vec2(8.,6.)+broad);
+    float stroke=wash(patchUV*vec2(54.,27.)+1.5*cloudlet);
+    float chip=wash(patchUV*vec2(132.,109.)+stroke);
+    float grit=wash(patchUV*vec2(258.,213.));
+    // Cut facets and small mineral inclusions, with soft edges at distance.
+    float fleck=smoothstep(-.065,.085,stroke+.25*cloudlet)-.5;
+    float mineral=.136*coarse*cloudlet+.122*fine*fleck+
+        micro*(chip*.25+grit*.125-.12*smoothstep(.23,.41,chip+grit*.3));
+    float width=fwidth(uv.x);
+    float bend=wash(uv*vec2(6.,1.4));
+    float warp=uv.x+.025*bend+.006*cloudlet;
+    float annual=wash(vec2(32.*warp,uv.y*1.7));
+    float fibre=wash(vec2(122.*warp+annual*1.27,uv.y*6.));
+    float veins=wash(vec2(310.*warp+fibre*.6,uv.y*16.));
+    float cut=smoothstep(.21,.36,fibre+annual*.19);
+    float wood=.235*annual*(1.-smoothstep(.4,1.3,width*32.))+
+        (.225*fibre-.145*cut)*(1.-smoothstep(.37,1.3,width*122.))+
+        .25*veins*(1.-smoothstep(.37,1.25,width*310.));
+    float ink=mix(mineral*(1.-.39*chalk),wood+.06*fine*stroke,timber);
+    paint*=vec3(1.013,.986,.951);
+    paint*=1.+.108*broad+ink*hasNormal;
+    paint*=mix(vec3(1.),vec3(.966,.90,.865),timber);
+    paint=mix(paint,paint*vec3(1.134,1.12,1.096),chalk);
+    paint*=mix(vec3(1.),vec3(.946,.97,1.045),clay);
+    paint*=mix(vec3(1.),vec3(.72,.79,.69),footShade);
     vec3 base=pow(max(paint,vec3(0.)),vec3(2.16));
     base*=1.-.15*clamp(v.air.y,0.,1.);
     float snow=clamp(v.air.x*2.,0.,1.)*smoothstep(.42,.82,N.y);
     base=mix(base,vec3(.91,.95,1.),snow);
     vec3 color=base*light;
     arqSurface(color,mat3(vw)*norm,vertex,visibility,0.,0.,0.);
+    color*=mix(vec3(1.),vec3(.69,.76,.88),cloud*(1.-night));
     color*=mix(ao,1.,.31*chalk)*mix(vec3(1.),vec3(.75,.80,.73),foot);
     color+=vec3(.006,.011,.016)*(1.-night)*ao;
     // Low-gloss panes retain their own tint without atlas normals.
@@ -102,6 +129,19 @@ void main(){
     glass+=vec3(.031,.039,.041)*streak;
     color=mix(color,mix(.23*color+glass*.83*ao,vec3(.63,.289,.083)*ao,night),pane);
     color+=vec3(1.,.72,.35)*min(surface.y,1.)*night;
-    float fog=1.-exp(-max(0.,length(vertex)-25.)*(.0017+.004*v.air.w));
-    result=vec4(mix(color,mix(vec3(.68,.81,.9),vec3(.09,.15,.24),night),fog),1);
+    // Terrain mixes its aerial veil in paint space, before linearisation.
+    // Mixing a pale sRGB fog directly into linear HDR used to bleach facades.
+    float d=length(vertex),low=1.-smoothstep(20.,185.,world.y);
+    float evening=env[1].x, mist=env[3].y;
+    float air=(.00036+.00012*env[16].y)*d+.27*low*(1.-exp(-.007*max(0.,d-19.)))
+             +.32*low*smoothstep(171.,557.,d);
+    float fog=1.-exp(-air-max(d-5.,0.)*(.041*mist*mist+.00125*evening+.0034*night));
+    fog*=1.-.59*smoothstep(75.,173.,world.y)*(1.-mist)*(1.-evening)*(1.-night);
+    vec3 veil=mix(vec3(.087,.232,.262),vec3(.232,.442,.592),smoothstep(64.,613.,d));
+    veil=mix(veil,mix(vec3(.29,.24,.36),vec3(.75,.49,.56),smoothstep(35.,160.,d)),evening);
+    veil=mix(veil,mix(vec3(.036,.104,.114),vec3(.056,.136,.185),smoothstep(43.,162.,d)),night);
+    vec3 overcast=mix(mix(vec3(.68,.765,.8),vec3(.68,.514,.52),evening),vec3(.065,.121,.156),night);
+    veil=mix(veil,overcast*(1.-.39*cloud*cloud),clamp(mist+.42*cloud,0.,1.));
+    vec3 inkColor=pow(max(color,vec3(0.)),vec3(1./2.16));
+    result=vec4(pow(mix(inkColor,veil,fog),vec3(2.16)),1.);
 }

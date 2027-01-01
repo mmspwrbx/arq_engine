@@ -1,61 +1,8 @@
 //! Lazy static meshes. One resident allocation per catalog entry, shared by every instance.
 use super::*;
+use crate::settlement::geometry::{decode, Part, TEX};
 use crate::settlement::{xz, Kit};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
-const TEX: usize = 699064;
-struct Part {
-    spin: bool,
-    pivot: Vec3,
-    v: u64,
-    i: u64,
-    n: [u32; 3],
-}
-fn decode(data: &[u8]) -> Option<Vec<Part>> {
-    if data.get(..8)? != b"ARQSTAT1" {
-        return None;
-    }
-    let u = |i: usize| Some(u32::from_le_bytes(data.get(i..i + 4)?.try_into().ok()?));
-    let count = u(8)?;
-    if !(1..=128).contains(&count) {
-        return None;
-    }
-    let mut p = 12 + 2 * TEX;
-    let mut parts = vec![];
-    for _ in 0..count {
-        let spin = u(p + 8)? != 0;
-        let nv = u(p + 12)?;
-        let n = [u(p + 16)?, u(p + 20)?, u(p + 24)?];
-        if n.iter().any(|k| *k > n[0] || k % 3 != 0) {
-            return None;
-        }
-        let pivot = Vec3::new(
-            f32::from_bits(u(p + 28)?),
-            f32::from_bits(u(p + 32)?),
-            f32::from_bits(u(p + 36)?),
-        );
-        p += 40;
-        let v = (p - 12) as u64;
-        p += nv as usize * 64;
-        let i = (p - 12) as u64;
-        let end = p + n[0] as usize * 4;
-        if data
-            .get(p..end)?
-            .chunks_exact(4)
-            .any(|s| u32::from_le_bytes(s.try_into().unwrap()) >= nv)
-        {
-            return None;
-        }
-        parts.push(Part {
-            spin,
-            pivot,
-            v,
-            i,
-            n,
-        });
-        p = end;
-    }
-    (p == data.len()).then_some(parts)
-}
 type Job = (usize, Vec<u8>, Vec<Part>);
 pub(super) struct Meshes {
     kit: &'static Kit,

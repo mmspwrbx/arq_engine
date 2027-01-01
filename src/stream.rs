@@ -149,6 +149,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     let origin = Vec2::new(x0 as f32, z0 as f32);
     let step = key.step() as f32;
     let town=if band<3 {crate::settlement::Patch::new(w,origin+Vec2::splat(16.*step),17.*step)}else{Default::default()};
+    if near { town.prepare_faces(origin+Vec2::splat(16.)); }
     let mut grid = vec![Vec4::ZERO; CELLS * if near { NEAR_LAYERS } else { 3 }];
     let (mut lo, mut hi, mut wet) = (f32::MAX, f32::MIN, false);
     let mut groups: [Vec<Pose>; 70] = std::array::from_fn(|_| vec![]);
@@ -208,7 +209,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                     } else {
                         0.
                     },
-                    1.,
+                    town.openness(Vec2::new(x, z)),
                 );
             }
         }
@@ -532,6 +533,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     if near {
         grid.extend(parent);
     } else if band == 1 {
+        town.pack_trails(origin, &mut grid[2 * CELLS..]);
         for (index, n) in parent.into_iter().enumerate() {
             grid[2 * CELLS + (index / 17) * 33 + index % 17] = n;
         }

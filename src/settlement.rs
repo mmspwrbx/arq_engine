@@ -8,6 +8,8 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, OnceLock},
 };
+pub(crate) mod geometry;
+mod trails;
 pub const VERSION: i32 = 1;
 #[derive(Debug)]
 pub struct Asset {
@@ -201,6 +203,9 @@ pub struct Kit {
     pub spacing: f32,
     pub capacity: usize,
     pub relief: f32,
+    root: std::path::PathBuf,
+    network: trails::Network,
+    hulls: Vec<OnceLock<geometry::Hull>>,
     cache: Mutex<BTreeMap<(i32, i32, i32), Cell>>,
 }
 impl Kit {
@@ -244,6 +249,9 @@ impl Kit {
             return Err("invalid static kit size".into());
         }
         Ok(Self {
+            root: root.to_owned(),
+            network: Default::default(),
+            hulls: (0..assets.len()).map(|_| OnceLock::new()).collect(),
             assets,
             density,
             spacing,
@@ -597,27 +605,172 @@ fn plot<B: Biome>(w: &World<B>, c: &Kit, mut l: Lot) -> Option<Lot> {
 pub(crate) struct Patch {
     kit: Option<&'static Kit>,
     plans: Vec<Arc<Plan>>,
+    links: Vec<Road>,
 }
 impl Patch {
     pub fn new<B: Biome>(w: &World<B>, p: Vec2, r: f32) -> Self {
         let kit = B::settlements();
         Self {
             kit,
+            links: kit
+                .filter(|_| r <= 136.)
+                .map_or_else(Vec::new, |c| c.trails(w, p, r)),
             plans: kit.map_or_else(Vec::new, |c| c.nearby(w, p, r)),
         }
     }
     pub fn sample(&self, p: Vec2, y: f32) -> (f32, f32) {
+        let wear = self.links.iter().fold(0f32, |acc, r| {
+            let d = r.nearest(p).0;
+            acc.max(1. - smoothstep(r.2 - 0.6, r.2 + 0.6, d))
+        });
         for s in &self.plans {
             if (xz(s.center) - p).abs().max_element() < 88. {
-                return s.terrain(self.kit.unwrap(), p, y);
+                let (h, m) = s.terrain(self.kit.unwrap(), p, y);
+                return (h, m.max(wear));
             }
         }
-        (y, 0.)
+        (y, wear)
     }
     pub fn clear(&self, p: Vec2, r: f32) -> bool {
-        self.plans.iter().any(|s| {
-            (xz(s.center) - p).abs().max_element() < 88. && s.clears(self.kit.unwrap(), p, r)
-        })
+        self.links.iter().any(|road| road.nearest(p).0 < road.2 + r)
+            || self.plans.iter().any(|s| {
+                (xz(s.center) - p).abs().max_element() < 88. && s.clears(self.kit.unwrap(), p, r)
+            })
+    }
+    // The lower 16 rows of layer 2 are free on 8 m pages. Pack 129²
+    // shared samples (2 m spacing), eight 3-bit values per exact float.
+    pub fn pack_trails(&self, origin: Vec2, dst: &mut [crate::Vec4]) {
+        if self.kit.is_none() {
+            return;
+        }
+        let mut mask = [0u8; 129 * 129];
+        let roads = self
+            .links
+            .iter()
+            .chain(self.plans.iter().flat_map(|s| &s.roads));
+        for r in roads {
+            let pad = Vec2::splat(r.2 + 1.6);
+            let low = ((xz(r.0).min(xz(r.1)) - pad - origin) * 0.5)
+                .ceil()
+                .max(Vec2::ZERO)
+                .as_ivec2();
+            let high = ((xz(r.0).max(xz(r.1)) + pad - origin) * 0.5)
+                .floor()
+                .min(Vec2::splat(128.))
+                .as_ivec2();
+            for z in low.y..=high.y {
+                for x in low.x..=high.x {
+                    let p = origin + Vec2::new(x as f32, z as f32) * 2.;
+                    let weight = 1. - smoothstep(-0.95, 1.58, r.nearest(p).0 - r.2);
+                    let k = (z * 129 + x) as usize;
+                    mask[k] = mask[k].max((7. * weight).round() as u8);
+                }
+            }
+        }
+        for (i, chunk) in mask.chunks(8).enumerate() {
+            let packed = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |v, (j, &q)| v | ((q as u32) << (3 * j)));
+            dst[17 * 33 + i / 4][i % 4] = packed as f32;
+        }
+    }
+
+    // Called on the physics and near-terrain workers before publishing a tile.
+    pub fn prepare_faces(&self, center: Vec2) {
+        let Some(kit) = self.kit else { return };
+        for lot in self.plans.iter().flat_map(|plan| &plan.lots) {
+            let asset = &kit.assets[lot.model];
+            if lot.distance(asset, center) > 48. {
+                continue;
+            }
+            kit.hulls[lot.model].get_or_init(|| {
+                let path = kit.root.join(format!("{}.arqm", asset.name));
+                std::fs::read(path)
+                    .ok()
+                    .and_then(|b| geometry::Hull::from_bytes(&b))
+                    .unwrap_or_default()
+            });
+        }
+    }
+
+    pub fn faces(&self, lo: Vec3, hi: Vec3, mut emit: impl FnMut([Vec3; 3])) {
+        let Some(kit) = self.kit else { return };
+        for lot in self.plans.iter().flat_map(|plan| &plan.lots) {
+            let asset = &kit.assets[lot.model];
+            let rot = crate::Mat4::from_rotation_y(lot.yaw);
+            let inv = rot.transpose();
+            let c = inv.transform_vector3((lo + hi) * 0.5 - lot.pos);
+            let h = (hi - lo) * 0.5;
+            let extent = inv.x_axis.truncate().abs() * h.x
+                + Vec3::Y * h.y
+                + inv.z_axis.truncate().abs() * h.z;
+            if (c + extent).cmplt(asset.min).any() || (c - extent).cmpgt(asset.max).any() {
+                continue;
+            }
+            let world = |v: Vec3| lot.pos + rot.transform_vector3(v);
+            // Seal joints and openings of closed rooms at walking height.
+            // Keep market counters, farm fences and open sheds mesh-only.
+            if asset.interior != "-" && c.y - extent.y < 2.8 {
+                for &[x, z, u, v] in &asset.walls {
+                    if (u - x).min(v - z) < 0.85 {
+                        continue;
+                    }
+                    let corners = [(x, z), (u, z), (u, v), (x, v)];
+                    let up = Vec3::Y * 2.9;
+                    for i in 0..4 {
+                        let corner = |j: usize| world(Vec3::new(corners[j].0, -0.1, corners[j].1));
+                        let a = corner(i);
+                        let b = corner((i + 1) % 4);
+                        emit([a, b, a + up]);
+                        emit([b, a + up, b + up]);
+                    }
+                }
+            }
+            if let Some(hull) = kit.hulls[lot.model].get() {
+                hull.visit(c - extent, c + extent, |tri| emit(tri.map(world)));
+            }
+        }
+    }
+
+    pub fn openness(&self, p: Vec2) -> f32 {
+        let Some(kit) = self.kit else { return 1. };
+        let mut sky = 1f32;
+        for l in self.plans.iter().flat_map(|s| &s.lots) {
+            let a = &kit.assets[l.model];
+            if l.distance(a, p) > 2. {
+                continue;
+            }
+            let q = l.local(p);
+            if !matches!(a.role.as_str(), "dock" | "boat") {
+                if let Some(hull) = kit.hulls[l.model].get() {
+                    sky = sky.min(hull.openness(q));
+                }
+            }
+            if a.rise > 0. {
+                let half = if a.role == "hub" { 1.85 } else { 1.05 };
+                let delta = Vec2::new(
+                    ((q.x - a.door.x).abs() - half).max(0.),
+                    (q.y - q.y.clamp(a.door.y.min(a.steps), a.steps)).abs(),
+                );
+                sky = sky.min(0.39 + 0.61 * smoothstep(0.0, 1.25, delta.length()));
+            }
+            for &[x, z, u, v] in &a.walls {
+                // Retain a signed ramp inside the wall so filtering across
+                // the one-metre terrain grid stays straight on diagonal lots.
+                let lo = Vec2::new(x, z);
+                let hi = Vec2::new(u, v);
+                let edge = (q - (lo + hi) * 0.5).abs() - (hi - lo) * 0.5;
+                let d = edge.max(Vec2::ZERO).length() + edge.max_element().min(0.);
+                let value = if (u - x).min(v - z) < 0.6 {
+                    0.78 + 0.22 * smoothstep(0.06, 1.52, d)
+                } else {
+                    (0.265 + 0.49 * d).clamp(0.01, 1.)
+                };
+                sky = sky.min(value);
+            }
+        }
+        sky
     }
     pub fn floor(&self, p: Vec2, mut y: f32) -> f32 {
         for s in &self.plans {
