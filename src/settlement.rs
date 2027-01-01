@@ -1,0 +1,881 @@
+//! Multi-page locations. Planning reads only unmodified terrain, before scatter.
+use crate::{
+    world::{hash, smoothstep, Biome, World},
+    Vec2, Vec3,
+};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
+};
+pub const VERSION: i32 = 1;
+#[derive(Debug)]
+pub struct Asset {
+    pub name: String,
+    pub role: String,
+    pub min: Vec3,
+    pub max: Vec3,
+    pub door: Vec2,
+    pub steps: f32,
+    pub rise: f32,
+    pub gap: f32,
+    pub grade: f32,
+    pub limit: usize,
+    pub interior: String,
+    pub walls: Vec<[f32; 4]>,
+    pub sockets: Vec<(String, Vec3)>,
+}
+impl Asset {
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut f = line.split_whitespace();
+        let name = f.next()?.to_string();
+        let role = f.next()?.to_string();
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let mut v = || f.next()?.parse::<f32>().ok().filter(|x| x.is_finite());
+        let min = Vec3::new(v()?, v()?, v()?);
+        let max = Vec3::new(v()?, v()?, v()?);
+        let door = Vec2::new(v()?, v()?);
+        let steps = v()?;
+        let rise = v()?;
+        let gap = v()?;
+        let grade = v()?;
+        if (max - min).min_element() <= 0. || (max - min).max_element() > 100. || gap < 0. {
+            return None;
+        }
+        let limit = f.next()?.parse().ok()?;
+        let interior = f.next()?.to_string();
+        let mut walls = vec![];
+        let mut sockets = vec![];
+        for w in f.next()?.split('|').filter(|w| *w != "-") {
+            let mut a = w.split(',').map(|x| x.parse::<f32>().ok());
+            walls.push([a.next()??, a.next()??, a.next()??, a.next()??])
+        }
+        for h in f.next()?.split('|') {
+            let mut a = h.split(',');
+            let k = a.next()?.to_string();
+            let mut n = || a.next()?.parse::<f32>().ok();
+            sockets.push((k, Vec3::new(n()?, n()?, n()?)))
+        }
+        Some(Self {
+            name,
+            role,
+            min,
+            max,
+            door,
+            steps,
+            rise,
+            gap,
+            grade,
+            limit,
+            interior,
+            walls,
+            sockets,
+        })
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Lot {
+    pub id: u64,
+    pub model: usize,
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub rate: f32,
+}
+impl Lot {
+    pub fn point(&self, local: Vec2) -> Vec2 {
+        xz(self.pos) + Vec2::from_angle(-self.yaw).rotate(local)
+    }
+    pub fn local(&self, p: Vec2) -> Vec2 {
+        Vec2::from_angle(self.yaw).rotate(p - xz(self.pos))
+    }
+    pub fn socket_id(&self, key: &str) -> u64 {
+        stable(self.id, key)
+    }
+    fn distance(&self, a: &Asset, p: Vec2) -> f32 {
+        let mut hi = xz(a.max);
+        let mut lo = xz(a.min);
+        if a.role == "flow" {
+            hi.x = 4.38
+        }
+        if a.role == "wind" {
+            lo.x = lo.x.max(-4.6);
+            hi.x = hi.x.min(4.6)
+        }
+        let q = self.local(p);
+        q.distance(q.clamp(lo, hi))
+    }
+}
+fn stable(mut id: u64, key: &str) -> u64 {
+    for b in key.bytes() {
+        id = (id ^ b as u64).wrapping_mul(1099511628211)
+    }
+    id
+}
+pub fn xz(v: Vec3) -> Vec2 {
+    Vec2::new(v.x, v.z)
+}
+fn at(p: Vec2, h: f32) -> Vec3 {
+    Vec3::new(p.x, h, p.y)
+}
+#[derive(Clone, Debug)]
+pub struct Road(pub Vec3, pub Vec3, pub f32);
+impl Road {
+    fn nearest(&self, p: Vec2) -> (f32, f32) {
+        let ab = xz(self.1 - self.0);
+        let t = ((p - xz(self.0)).dot(ab) / ab.length_squared().max(0.0001)).clamp(0., 1.);
+        let a = self.0.lerp(self.1, t);
+        (xz(a).distance(p), a.y)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub id: u64,
+    pub center: Vec3,
+    pub lots: Vec<Lot>,
+    pub roads: Vec<Road>,
+}
+impl Plan {
+    pub fn terrain(&self, c: &Kit, p: Vec2, mut y: f32) -> (f32, f32) {
+        let mut trail = 0f32;
+        let mut closest = 10.;
+        for r in &self.roads {
+            let (d, target) = r.nearest(p);
+            let edge = d - r.2;
+            if edge < closest {
+                closest = edge;
+                y = y + (target - y) * (1. - smoothstep(0., 1.9, edge));
+            }
+            trail = trail.max(1. - smoothstep(-0.45, 0.42, edge))
+        }
+        for lot in &self.lots {
+            let a = &c.assets[lot.model];
+            if matches!(a.role.as_str(), "dock" | "boat") {
+                continue;
+            }
+            let d = lot.distance(a, p);
+            let blend = if a.role == "flow" {
+                if lot.local(p).x > 4.38 {
+                    0.47
+                } else {
+                    8.
+                }
+            } else {
+                2.65
+            };
+            if a.role == "flow" {
+                let q = lot.local(p);
+                if q.x > 4.38 && q.x < 7.5 && q.y.abs() < 3. {
+                    let cut = smoothstep(4.38, 4.72, q.x)
+                        * (1. - smoothstep(6.6, 7.5, q.x))
+                        * (1. - smoothstep(1.7, 3., q.y.abs()));
+                    y = y.min(lot.pos.y - 0.8 * cut);
+                }
+            }
+            let terrace = if a.role == "flow" {
+                let q = lot.local(p);
+                1.32 * smoothstep(4.85, 11., q.y) * smoothstep(-1.51, -0.75, q.x)
+            } else {
+                0.
+            };
+            if d < blend {
+                y += (lot.pos.y + terrace - y) * (1. - smoothstep(0., blend, d));
+            }
+        }
+        (y, trail)
+    }
+    pub fn clears(&self, c: &Kit, p: Vec2, m: f32) -> bool {
+        self.roads.iter().any(|r| r.nearest(p).0 < r.2 + m)
+            || self.lots.iter().any(|l| {
+                let a = &c.assets[l.model];
+                let v = l.local(p);
+                v.distance(v.clamp(xz(a.min), xz(a.max))) < m + 0.38
+            })
+    }
+}
+type Cell = Arc<OnceLock<Result<Arc<Plan>, &'static str>>>;
+pub struct Kit {
+    pub assets: Vec<Asset>,
+    pub density: u32,
+    pub spacing: f32,
+    pub capacity: usize,
+    pub relief: f32,
+    cache: Mutex<BTreeMap<(i32, i32, i32), Cell>>,
+}
+impl Kit {
+    pub fn load(root: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(root.join("catalog.txt")).map_err(|e| e.to_string())?;
+        let mut assets = vec![];
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let a = Asset::parse(line).ok_or_else(|| format!("bad asset {line}"))?;
+            if !root.join(format!("{}.arqm", a.name)).is_file() {
+                return Err(format!("missing model {}", a.name));
+            }
+            assets.push(a)
+        }
+        let cfg = std::fs::read_to_string(root.join("layout.txt")).map_err(|e| e.to_string())?;
+        let mut opt = cfg.split_whitespace();
+        let mut n = || {
+            opt.next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .ok_or("bad layout")
+        };
+        let density = n()?.min(100);
+        let spacing = n()?.clamp(480, 1600) as f32;
+        let capacity = n()?.clamp(3, 20) as usize;
+        let relief = n()?.clamp(20, 180) as f32 / 100.;
+        if assets.is_empty() || assets.len() > 64 {
+            return Err("invalid static kit size".into());
+        }
+        Ok(Self {
+            assets,
+            density,
+            spacing,
+            capacity,
+            relief,
+            cache: Default::default(),
+        })
+    }
+    pub fn probe<B: Biome>(&self, w: &World<B>, x: i32, z: i32) -> Result<Arc<Plan>, &'static str> {
+        let cell = {
+            let mut cache = self.cache.lock().unwrap();
+            if cache.len() > 512 {
+                cache.clear()
+            }
+            cache.entry((w.seed, x, z)).or_default().clone()
+        };
+        cell.get_or_init(|| self.plan(w, x, z).map(Arc::new))
+            .clone()
+    }
+    pub fn nearby<B: Biome>(&self, w: &World<B>, p: Vec2, r: f32) -> Vec<Arc<Plan>> {
+        let mut plans = vec![];
+        let ext = self.spacing * 0.32 + 90. + r;
+        let lo = ((p - Vec2::splat(ext)) / self.spacing).ceil().as_ivec2();
+        let hi = ((p + Vec2::splat(ext)) / self.spacing).floor().as_ivec2();
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                if let Ok(s) = self.probe(w, x, z) {
+                    if (p - xz(s.center)).abs().max_element() <= 90. + r {
+                        plans.push(s)
+                    }
+                }
+            }
+        }
+        plans
+    }
+    pub fn plan<B: Biome>(&self, w: &World<B>, x: i32, z: i32) -> Result<Plan, &'static str> {
+        let salt = hash(x, w.seed ^ VERSION, z);
+        if salt % 100 >= self.density {
+            return Err("Density");
+        }
+        let id = ((salt as u64) << 32) | hash(z, w.seed ^ 0x5271, x) as u64;
+        let base = Vec2::new(x as f32, z as f32) * self.spacing;
+        let mut ranked = vec![];
+        for i in 0..44 {
+            let h = hash(i, salt as i32, 37);
+            let p = base
+                + Vec2::new((h & 65535) as f32, (h >> 16) as f32) * (self.spacing * 0.56 / 65536.)
+                - Vec2::splat(self.spacing * 0.28);
+            if p.length() < 116. {
+                continue;
+            }
+            let a = w.sample_at(p.x, p.y);
+            if a.x - w.channel(p.x, p.y).x < 0.44 || a.z > 0.42 {
+                continue;
+            }
+            let mut worst = 0f32;
+            let mut room = 0;
+            for j in 0..8 {
+                let v = p + Vec2::from_angle(j as f32 * std::f32::consts::FRAC_PI_4) * 18.;
+                let d = w.sample_at(v.x, v.y).x;
+                if d - w.channel(v.x, v.y).x > 0.28 && (d - a.x).abs() < 2.4 {
+                    room += 1
+                }
+                worst = worst.max((d - a.x).abs())
+            }
+            if room >= 5 {
+                let shore = w
+                    .sea(p.x, p.y)
+                    .min(w.terminal_lake(p.x, p.y, ((p.x - 124.) / B::WATER.basin).round()))
+                    .min(w.water_dist(p.x, p.y).x);
+                let bonus = if (26.0..58.).contains(&shore) {
+                    1.5
+                } else {
+                    0.
+                };
+                ranked.push((
+                    worst.min(5.) - bonus + a.w.max(0.) * 2. - room as f32 * 0.48,
+                    p,
+                    a.x,
+                    h,
+                ))
+            }
+        }
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, p, y, h) in ranked.into_iter().take(6) {
+            if B::outcrops(w.seed)
+                .iter()
+                .flatten()
+                .any(|v| xz(*v).distance(p) < 100.)
+            {
+                continue;
+            }
+            if let Some(cat) = B::locations().filter(|t| !t.is_empty()) {
+                let ix = (p / 128.).floor().as_ivec2();
+                if (-1..=1).any(|a| {
+                    (-1..=1).any(|b| {
+                        cat.probe(w, ix.x + a, ix.y + b)
+                            .site
+                            .is_some_and(|s| xz(s.anchor).distance(p) < 89.)
+                    })
+                }) {
+                    continue;
+                }
+            }
+            let mut plan = Plan {
+                id,
+                center: at(p, y),
+                lots: vec![],
+                roads: vec![Road(at(p, y), at(p, y), 4.15)],
+            };
+            let ang = (h % 314) as f32 * 0.01;
+            let dir = Vec2::from_angle(ang);
+            let mut trunk = vec![(0., plan.center)];
+            for s in [-1., 1.] {
+                let mut prev = plan.center;
+                for k in 1..=12 {
+                    let u = s * k as f32 * 4.;
+                    let q = p + dir.rotate(Vec2::new(u, 1.27 * (u * 0.105).sin()));
+                    let hy = w.sample_at(q.x, q.y).x;
+                    if (hy - prev.y).abs() > 1.02 || !dry(w, xz(prev), q, prev.y, hy) {
+                        break;
+                    }
+                    let end = at(q, hy);
+                    plan.roads.push(Road(prev, end, 1.57));
+                    trunk.push((u, end));
+                    prev = end
+                }
+            }
+            let mut add = |role: &str, u: f32, side: f32, key: i32| {
+                let Some((_, join)) = trunk
+                    .iter()
+                    .min_by(|a, b| (a.0 - u).abs().total_cmp(&(b.0 - u).abs()))
+                else {
+                    return;
+                };
+                if (join.distance(plan.center) - u.abs()).abs() > 3.5 {
+                    return;
+                }
+                if role == "market" && !plan.lots.iter().any(|l| self.assets[l.model].role == "hub")
+                {
+                    return;
+                }
+                let choices: Vec<_> = self
+                    .assets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.role == role)
+                    .collect();
+                let k = hash(key, h as i32, 99) as usize;
+                for (ix, a) in choices
+                    .iter()
+                    .cycle()
+                    .skip(if choices.is_empty() {
+                        0
+                    } else {
+                        k % choices.len()
+                    })
+                    .take(choices.len())
+                {
+                    if plan.lots.len() >= self.capacity
+                        || plan.lots.iter().filter(|l| l.model == *ix).count() >= a.limit
+                    {
+                        continue;
+                    }
+                    let yaw = -ang
+                        + if side > 0. { std::f32::consts::PI } else { 0. }
+                        + ((k % 11) as f32 - 5.) * 0.015;
+                    let forward = Vec2::from_angle(-yaw);
+                    let dist = a.max.z
+                        + a.gap
+                        + if role == "market" {
+                            4.12
+                        } else {
+                            4.25 + (k % 4) as f32 * 0.53
+                        };
+                    let origin = xz(*join) - forward.rotate(Vec2::new(a.door.x, dist));
+                    let lot = Lot {
+                        id: stable(id ^ key as u64, &a.name),
+                        model: *ix,
+                        pos: at(origin, join.y),
+                        yaw,
+                        rate: 0.,
+                    };
+                    if !fits(self, &plan, &lot) {
+                        continue;
+                    }
+                    let Some(mut lot) = plot(w, self, lot) else {
+                        continue;
+                    };
+                    let end = lot.point(Vec2::new(a.door.x, a.max.z + 0.35));
+                    if (lot.pos.y - join.y).abs() > end.distance(xz(*join)) * 0.22
+                        || !dry(w, xz(*join), end, join.y, lot.pos.y)
+                    {
+                        continue;
+                    }
+                    if role == "wind" {
+                        lot.rate = 1.;
+                    }
+                    plan.roads.push(Road(*join, at(end, lot.pos.y), 1.12));
+                    plan.lots.push(lot);
+                    break;
+                }
+            };
+            add("home", -12., 1., 1);
+            add("home", 12., 1., 2);
+            add("hub", 0., -1., 3);
+            add("market", 0., 1., 4);
+            add("work", -24., -1., 5);
+            add("utility", 24., -1., 6);
+            add("home", 28., 1., 7);
+            add("farm", -36., 1., 8);
+            add("wind", 40., -1., 9);
+            if plan
+                .lots
+                .iter()
+                .filter(|l| self.assets[l.model].role == "home")
+                .count()
+                >= 2
+                && plan.lots.len() >= 3
+            {
+                self.waterside(w, &mut plan, &trunk);
+                return Ok(plan);
+            }
+        }
+        Err("Insufficient walkable parcels")
+    }
+}
+fn dry<B: Biome>(w: &World<B>, a: Vec2, b: Vec2, y: f32, h: f32) -> bool {
+    let n = a.distance(b).ceil().max(1.) as i32;
+    let side = (b - a).normalize_or_zero().perp();
+    (0..=n).all(|i| {
+        let t = i as f32 / n as f32;
+        [-1.4, 0., 1.4].into_iter().all(|off| {
+            let p = a.lerp(b, t) + side * off;
+            let z = w.sample_at(p.x, p.y).x;
+            let target = y + t * (h - y);
+            z.min(target) > w.channel(p.x, p.y).x + 0.18 && (z - target).abs() < 0.83
+        })
+    })
+}
+fn fits(c: &Kit, s: &Plan, l: &Lot) -> bool {
+    let a = &c.assets[l.model];
+    let center = l.point(xz(a.max + a.min) * 0.5);
+    let r = xz(a.max - a.min) * 0.5;
+    let half = |v: &Lot| {
+        let r = xz(c.assets[v.model].max - c.assets[v.model].min) * 0.5;
+        let d = Vec2::from_angle(v.yaw).abs();
+        Vec2::new(r.dot(d), r.dot(Vec2::new(d.y, d.x)))
+    };
+    for v in &s.lots {
+        let b = &c.assets[v.model];
+        let q = v.point(xz(b.max + b.min) * 0.5);
+        for yaw in [l.yaw, v.yaw] {
+            let d = Vec2::from_angle(yaw).rotate(center - q).abs();
+            let e = if yaw == l.yaw {
+                r + half(&Lot {
+                    yaw: v.yaw - yaw,
+                    ..v.clone()
+                })
+            } else {
+                xz(b.max - b.min) * 0.5
+                    + half(&Lot {
+                        yaw: l.yaw - yaw,
+                        ..l.clone()
+                    })
+            };
+            if (d - e).max_element() > a.gap.max(b.gap) {
+                break;
+            }
+            if yaw == v.yaw {
+                return false;
+            }
+        }
+    }
+    s.roads.iter().all(|road| {
+        (0..=6).all(|i| l.distance(a, xz(road.0.lerp(road.1, i as f32 / 6.))) > road.2 + 0.65)
+    })
+}
+fn plot<B: Biome>(w: &World<B>, c: &Kit, mut l: Lot) -> Option<Lot> {
+    let a = &c.assets[l.model];
+    let p = xz(l.pos);
+    let climate = B::climate(w, p.x, p.y);
+    let mid = w.sample_at(p.x, p.y);
+    if mid.z > 0.45
+        || (a.role == "farm" && (climate.z > 0.24 || mid.z > 0.08 || mid.w > 0.4))
+        || (a.role == "wind" && (climate.z > 0.25 || mid.w > 0.39))
+    {
+        return None;
+    }
+    if a.role == "wind"
+        && (0..12).any(|i| {
+            let q = p + Vec2::from_angle(i as f32 * std::f32::consts::PI / 6.) * 12.;
+            B::climate(w, q.x, q.y).z > 0.45 || w.sample_at(q.x, q.y).x > mid.x + 2.6
+        })
+    {
+        return None;
+    }
+    let mut low = f32::MAX;
+    let mut high = f32::MIN;
+    let r = xz(a.max - a.min);
+    let n = (r / 2.).ceil().as_ivec2();
+    for i in 0..=n.x {
+        for j in 0..=n.y {
+            let q =
+                l.point(xz(a.min) + r * Vec2::new(i as f32 / n.x as f32, j as f32 / n.y as f32));
+            let h = w.sample_at(q.x, q.y).x;
+            if h < w.channel(q.x, q.y).x + 0.27 {
+                return None;
+            }
+            low = low.min(h);
+            high = high.max(h);
+            if high - low > (r.max_element() * a.grade).min(c.relief * 2.) {
+                return None;
+            }
+        }
+    }
+    l.pos.y = (low + high) * 0.5;
+    Some(l)
+}
+
+#[derive(Default)]
+pub(crate) struct Patch {
+    kit: Option<&'static Kit>,
+    plans: Vec<Arc<Plan>>,
+}
+impl Patch {
+    pub fn new<B: Biome>(w: &World<B>, p: Vec2, r: f32) -> Self {
+        let kit = B::settlements();
+        Self {
+            kit,
+            plans: kit.map_or_else(Vec::new, |c| c.nearby(w, p, r)),
+        }
+    }
+    pub fn sample(&self, p: Vec2, y: f32) -> (f32, f32) {
+        for s in &self.plans {
+            if (xz(s.center) - p).abs().max_element() < 88. {
+                return s.terrain(self.kit.unwrap(), p, y);
+            }
+        }
+        (y, 0.)
+    }
+    pub fn clear(&self, p: Vec2, r: f32) -> bool {
+        self.plans.iter().any(|s| {
+            (xz(s.center) - p).abs().max_element() < 88. && s.clears(self.kit.unwrap(), p, r)
+        })
+    }
+    pub fn floor(&self, p: Vec2, mut y: f32) -> f32 {
+        for s in &self.plans {
+            for l in &s.lots {
+                let a = &self.kit.unwrap().assets[l.model];
+                let v = l.local(p);
+                if a.role == "dock"
+                    && ((v.x.abs() < 1.18 && (-4.0..4.).contains(&v.y))
+                        || (v.x.abs() < 3.6 && (4.0..6.3).contains(&v.y)))
+                {
+                    y = y.max(l.pos.y)
+                }
+                if a.rise > 0.
+                    && (v.x - a.door.x).abs() < if a.role == "hub" { 1.8 } else { 0.98 }
+                    && v.y <= a.steps
+                    && v.y >= a.door.y - 0.1
+                {
+                    let depth = if a.role == "hub" { 0.61 } else { 0.31 };
+                    y = y.max(
+                        l.pos.y
+                            + a.rise
+                                * ((a.steps - v.y) / depth)
+                                    .floor()
+                                    .clamp(0., 2.)
+                                    .mul_add(1., 1.)
+                                / 3.,
+                    )
+                }
+            }
+        }
+        y
+    }
+    pub fn push(&self, mut p: Vec3, r: f32) -> Vec3 {
+        for s in &self.plans {
+            for l in &s.lots {
+                if (xz(p - l.pos)).abs().max_element() > 20. {
+                    continue;
+                }
+                let a = &self.kit.unwrap().assets[l.model];
+                if p.y > l.pos.y + a.max.y {
+                    continue;
+                }
+                let mut v = l.local(xz(p));
+                for &[x, z, u, w] in &a.walls {
+                    let d = [v.x - x + r, u + r - v.x, v.y - z + r, w + r - v.y];
+                    if d.iter().any(|t| *t <= 0.) {
+                        continue;
+                    }
+                    let i = (0..4).min_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
+                    v += [-Vec2::X, Vec2::X, -Vec2::Y, Vec2::Y][i] * d[i];
+                    let q = l.point(v);
+                    p.x = q.x;
+                    p.z = q.y;
+                }
+            }
+        }
+        p
+    }
+}
+
+// Evaluate extensions independently. Never backtrack or discard a valid dry core.
+impl Kit {
+    fn extra(&self, s: &Plan, role: &str, p: Vec2, y: f32, yaw: f32) -> Option<Lot> {
+        let (model, a) = self
+            .assets
+            .iter()
+            .enumerate()
+            .find(|(_, a)| a.role == role && a.limit > 0)?;
+        let l = Lot {
+            id: stable(s.id, &a.name),
+            model,
+            pos: at(p, y),
+            yaw,
+            rate: 0.,
+        };
+        (p.distance(xz(s.center)) < 68. && fits(self, s, &l)).then_some(l)
+    }
+    fn link<B: Biome>(
+        &self,
+        w: &World<B>,
+        s: &Plan,
+        t: &[(f32, Vec3)],
+        goal: Vec3,
+    ) -> Option<Road> {
+        let mut joins = t.to_vec();
+        joins.sort_by(|a, b| {
+            a.1.distance_squared(goal)
+                .total_cmp(&b.1.distance_squared(goal))
+        });
+        for (_, j) in joins {
+            let d = xz(j - goal).length();
+            if d > 70. || (goal.y - j.y).abs() > d * 0.23 {
+                continue;
+            }
+            if (0..=d.ceil() as usize).any(|i| {
+                let p = xz(j.lerp(goal, i as f32 / d.ceil().max(1.)));
+                s.lots
+                    .iter()
+                    .any(|l| l.distance(&self.assets[l.model], p) < 1.55)
+            }) {
+                continue;
+            }
+            let steps = d.ceil() as usize;
+            if steps > 0
+                && (0..=steps).all(|i| {
+                    let a = j.lerp(goal, i as f32 / steps as f32);
+                    [-1.1, 0., 1.1].into_iter().all(|off| {
+                        let q = xz(a) + xz(j - goal).normalize().perp() * off;
+                        let y = w.sample_at(q.x, q.y).x;
+                        y.min(a.y) > w.channel(q.x, q.y).x + 0.12
+                            && (y - a.y).abs() <= self.relief * 2.
+                    })
+                })
+            {
+                return Some(Road(j, goal, 1.05));
+            }
+        }
+        None
+    }
+    fn waterside<B: Biome>(&self, w: &World<B>, s: &mut Plan, t: &[(f32, Vec3)]) {
+        let p = xz(s.center);
+        let col = ((p.x - 124.) / B::WATER.basin).round();
+        let water = |q: Vec2| w.channel(q.x, q.y).x - w.sample_at(q.x, q.y).x;
+        let lake = |q: Vec2| {
+            w.sea(q.x, q.y)
+                .min(w.terminal_lake(q.x, q.y, col))
+                .min(B::local_lake(w, q.x, q.y))
+        };
+        if s.lots.len() + 3 <= self.capacity && lake(p) < 135. {
+            'coast: for i in 0..96 {
+                let dir = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 96.);
+                let Some(k) = (4..=22).find(|j| water(p + dir * (*j as f32 * 3.)) > 0.) else {
+                    continue;
+                };
+                let mut q = p + dir * (k as f32 * 3.);
+                for _ in 0..12 {
+                    if water(q) <= 0. {
+                        break;
+                    }
+                    q -= dir * 0.25
+                }
+                if lake(q) > 3. {
+                    continue;
+                }
+                for angle in [0., 0.35, -0.35, 0.65, -0.65] {
+                    let out = Vec2::from_angle(angle).rotate(dir);
+                    let right = -out.perp();
+                    let yaw = -right.to_angle();
+                    let start = q - out * 2.15;
+                    let origin = start + out * 4.;
+                    if [8., 16., 26., 36.].iter().any(|&u| {
+                        [-7., 0., 7.].iter().any(|&v| {
+                            let r = q + out * u + right * v;
+                            lake(r) > 0. || water(r) < 0.42
+                        })
+                    }) {
+                        continue;
+                    }
+                    let level = w.channel(q.x, q.y).x;
+                    let Some(dock) = self.extra(s, "dock", origin, level + 0.55, yaw) else {
+                        continue;
+                    };
+                    if [-3.71, -1.18, 1.34, 3.79, 4.33, 5.96, 6.08]
+                        .into_iter()
+                        .any(|z| {
+                            let span = if z > 3.7 { 3.35 } else { 1.1 };
+                            [-span, 0., span].into_iter().any(|x| {
+                                let v = dock.point(Vec2::new(x, z));
+                                let depth = water(v);
+                                depth > 4.35
+                                    || depth < if z > 1. { 0.1 } else { -0.8 }
+                                    || (w.channel(v.x, v.y).x - level).abs() > 0.05
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                    let Some(boat) =
+                        self.extra(s, "boat", origin + out * 7.65 + right * 2.2, level, yaw)
+                    else {
+                        continue;
+                    };
+                    if [-2.3, 0., 2.3].into_iter().any(|x| {
+                        [-0.91, 0., 0.91]
+                            .into_iter()
+                            .any(|z| water(boat.point(Vec2::new(x, z))) < 0.44)
+                    }) {
+                        continue;
+                    }
+                    let Some(path) = self.link(w, s, t, at(start, level + 0.55)) else {
+                        continue;
+                    };
+                    for (side, back) in [
+                        (-11., 14.),
+                        (11., 14.),
+                        (-12., 20.),
+                        (12., 20.),
+                        (-13., 26.),
+                        (13., 26.),
+                    ] {
+                        let Some(house) =
+                            self.extra(s, "shore", start - out * back + right * side, level, yaw)
+                        else {
+                            continue;
+                        };
+                        let Some(house) = plot(w, self, house) else {
+                            continue;
+                        };
+                        if (0..=32).any(|j| {
+                            house.distance(
+                                &self.assets[house.model],
+                                xz(path.0.lerp(path.1, j as f32 / 32.)),
+                            ) < 1.6
+                        }) {
+                            continue;
+                        }
+                        let a = &self.assets[house.model];
+                        let end = house.point(Vec2::new(a.door.x, a.max.z + 0.4));
+                        let Some(branch) = self.link(w, s, t, at(end, house.pos.y)) else {
+                            continue;
+                        };
+                        if (0..=32).any(|j| {
+                            house.distance(a, xz(branch.0.lerp(branch.1, j as f32 / 32.))) < 0.15
+                        }) {
+                            continue;
+                        }
+                        s.lots.extend([house, dock, boat]);
+                        s.roads.extend([path, branch]);
+                        break 'coast;
+                    }
+                }
+            }
+        }
+        if s.lots.len() >= self.capacity || w.water_dist(p.x, p.y).x > 140. {
+            return;
+        }
+        for i in 0..128 {
+            let z = p.y + (i % 2 * 2 - 1) as f32 * (i / 2) as f32;
+            let axis = w.axis(z, col);
+            let sign = (p.x - axis).signum();
+            let width = w.width(z, col);
+            if width < 5. {
+                continue;
+            }
+            let bank = Vec2::new(axis + sign * width, z);
+            if bank.distance(p) > 70. || lake(bank) < 6. {
+                continue;
+            }
+            let current = w.current(bank.x, bank.y).0;
+            if current.length() < 0.055 {
+                continue;
+            }
+            let normal = current.normalize().perp() * current.y.signum() * sign;
+            for delta in [0., 0.15, -0.15, 0.3, -0.3] {
+                let right = Vec2::from_angle(delta).rotate(normal);
+                let wheel = bank + right * 0.56;
+                let level = w.channel(wheel.x, wheel.y).x;
+                let flow = w.current(wheel.x, wheel.y).0.dot(right.perp());
+                if flow.abs() < 0.065 || water(wheel) < 0.1 || water(wheel + right * 3.) < 0.46 {
+                    continue;
+                }
+                let Some(mut l) = self.extra(
+                    s,
+                    "flow",
+                    wheel - right * 5.348,
+                    level + 0.21,
+                    -right.to_angle(),
+                ) else {
+                    continue;
+                };
+                let good = |x, z| {
+                    let q = l.point(Vec2::new(x, z));
+                    let y = w.sample_at(q.x, q.y).x;
+                    y > level + 0.01 && (y - l.pos.y).abs() < self.relief * 4.
+                };
+                if !(-3..=3).all(|j| good(4.3, j as f32))
+                    || !(-12..=4).all(|x| {
+                        (-4..=if x < 0 { 10 } else { 4 }).all(|j| good(x as f32, j as f32))
+                    })
+                {
+                    continue;
+                }
+                let end = l.point(Vec2::new(0., 11.));
+                let Some(path) = self.link(w, s, t, at(end, l.pos.y + 1.32)) else {
+                    continue;
+                };
+                if (0..=32).any(|j| {
+                    l.distance(
+                        &self.assets[l.model],
+                        xz(path.0.lerp(path.1, j as f32 / 32.)),
+                    ) < 0.2
+                }) {
+                    continue;
+                }
+                l.rate = -flow / 2.36;
+                s.lots.push(l);
+                s.roads.push(path);
+                return;
+            }
+        }
+    }
+}

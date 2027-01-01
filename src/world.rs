@@ -370,6 +370,7 @@ pub trait Biome: Sized + 'static {
     ) -> usize {
         rng.i(4) as usize
     }
+    fn settlements() -> Option<&'static crate::settlement::Kit>{None}
     fn locations()->Option<&'static crate::location::Catalog>{None}
     fn location_biome(_sample:Vec4)->u32{1}
     const RIVERBED: bool = false;

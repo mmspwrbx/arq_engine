@@ -65,19 +65,21 @@ fn key(p: Vec3) -> Key {
     )
 }
 struct Tile {
+    town:crate::settlement::Patch,
     grid: Vec<Vec2>,
     obs: Vec<Obstacle>,
     ledges: HashMap<Key, Vec<crate::ledges::Flake>>,
 }
 fn tile<G: Biome>(w: &World<G>, (x, z): Key, shape: fn(&Item) -> Option<Obstacle>) -> Tile {
     let origin = [x * 32, z * 32];
+    let town=crate::settlement::Patch::new(w,Vec2::new(origin[0] as f32+16.,origin[1] as f32+16.),18.);
     let mut grid = Vec::with_capacity(1089);
     for j in 0..33 {
         for i in 0..33 {
             let a = (origin[0] + i) as f32;
             let b = (origin[1] + j) as f32;
             let c = w.channel(a, b);
-            grid.push(Vec2::new(w.sample_channel(a, b, c).x, c.x));
+            grid.push(Vec2::new(town.sample(Vec2::new(a,b),w.sample_channel(a,b,c).x).0,c.x));
         }
     }
     let site = crate::location::tile(w, origin);
@@ -85,6 +87,7 @@ fn tile<G: Biome>(w: &World<G>, (x, z): Key, shape: fn(&Item) -> Option<Obstacle
         .iter()
         .filter(|v| key(v.pos) == (x, z))
         .filter(|v| v.id >= 10 || !site.is_some_and(|s| s.clears(v.pos, 2.)))
+        .filter(|v|!town.clear(crate::settlement::xz(v.pos),2.6))
         .filter_map(shape)
         .collect();
     if let Some(s) = site {
@@ -100,7 +103,7 @@ fn tile<G: Biome>(w: &World<G>, (x, z): Key, shape: fn(&Item) -> Option<Obstacle
             ledges.entry(at).or_default().push(lip);
         }
     }
-    Tile { grid, obs, ledges }
+    Tile { town,grid, obs, ledges }
 }
 pub struct Neighborhood {
     tiles: HashMap<Key, std::sync::Arc<Tile>>,
@@ -232,9 +235,10 @@ impl Neighborhood {
         let i = (q.x as usize).min(31) + 33 * (q.y as usize).min(31);
         let f = q.fract();
         let g = &tile.grid;
-        g[i] + (g[i + 1] - g[i]) * f.x
+        let mut result=g[i] + (g[i + 1] - g[i]) * f.x
             + (g[i + 33] - g[i]) * f.y
-            + (g[i + 34] + g[i] - g[i + 1] - g[i + 33]) * (f.x + f.y - 1.).max(0.)
+            + (g[i + 34] + g[i] - g[i + 1] - g[i + 33]) * (f.x + f.y - 1.).max(0.);
+        result.x=tile.town.floor(crate::settlement::xz(p),result.x);result
     }
     pub fn floor(&self, p: Vec3) -> f32 {
         self.obstacles()
@@ -254,13 +258,13 @@ impl Neighborhood {
                 p.z += d.y;
             }
         }
-        p
+        self.tiles.get(&key(p)).map_or(p,|t|t.town.push(p,r))
     }
     pub fn sweep(&self, start: Vec3, end: Vec3, r: f32) -> f32 {
         let n = (start.distance(end) / r.max(0.05)).ceil() as usize;
         let blocked = |f| {
             let q = start.lerp(end, f);
-            q.y - r < self.surface(q).x
+            self.tiles.get(&key(q)).is_some_and(|t|t.town.push(q,r)!=q) || q.y - r < self.surface(q).x
                 || self.obstacles().any(|o| {
                     (q - o.center).abs().x < o.half.x.max(o.half.z) + r
                         && o.contact(q - Vec3::Y * r, r, 2. * r) != Vec2::ZERO

@@ -1,5 +1,7 @@
 #[path="location_draw.rs"]
 mod location_draw;
+#[path="static_draw.rs"]
+mod static_draw;
 #[cfg(feature="editor")]
 #[path="material_preview.rs"]
 mod material_preview;
@@ -381,7 +383,10 @@ unsafe fn build_pipeline(
         let code = if let Some(pair) = replacement {
             &pair[stages.len()]
         } else {
-            let data = if shader == "preview" {
+            let data = if shader == "static_mesh" {
+                if suffix=="v"{include_bytes!("../shaders/static_mesh.v.spv").to_vec()}
+                else{include_bytes!("../shaders/static_mesh.f.spv").to_vec()}
+            } else if shader == "preview" {
                 if suffix == "v" {
                     include_bytes!("../shaders/editor/preview.v.spv").to_vec()
                 } else {
@@ -840,7 +845,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
             .get_physical_device_features(dev)
             .pipeline_statistics_query
             != 0;
-    let features = vk::PhysicalDeviceFeatures::default()
+    let bc = instance.get_physical_device_features(dev).texture_compression_bc != 0;
+    let features = vk::PhysicalDeviceFeatures::default().texture_compression_bc(bc)
         .shader_storage_image_extended_formats(
             instance
                 .get_physical_device_features(dev)
@@ -1187,6 +1193,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let mut studio=dock.map(|p0|editor::runtime::Preview::new(&mut g,stage,p,p0));
     #[cfg(feature="editor")]
     let show_ui=show_ui && studio.is_none();
+    let mut meshes=G::settlements().filter(|_|bc).map(|kit|static_draw::Meshes::new(&mut g,&content,kit,shadow,camera));
     let mut locations=G::locations().filter(|c|!c.is_empty()).map(|cat|location_draw::Pass::new(&mut g,cat));
     let mut canvas = show_ui.then(|| canvas::Canvas::new(&mut g, &content, stage, p));
     let mut off = 0;
@@ -2920,6 +2927,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             0
         };
         g.begin();
+        if let Some(pass)=&mut meshes{pass.prepare(&mut g,&terrain,pos,env_dt,&env,h as f32*proj.y_axis.y.abs()*0.5,shot);}
         let acquired = elapsed();
         let acq_cycles = platform::cycles();
         if let Some(t) = &dispatch_trace {
@@ -2988,7 +2996,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
             ui.transition = false
         }
 
-        let bind_world = || d.cmd_bind_vertex_buffers(c, 0, &[verts, if indirect { output } else { instances }], &[0, 0]);
+        let bind_world = || {
+            d.cmd_bind_vertex_buffers(c, 0, &[verts, if indirect { output } else { instances }], &[0, 0]);
+            d.cmd_bind_index_buffer(c, indices, 0, vk::IndexType::UINT32);
+        };
         bind_world();
         d.cmd_bind_index_buffer(c, indices, 0, vk::IndexType::UINT32);
         let bind = |m: usize| {
@@ -3328,6 +3339,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     pass.draw(&g, matrices[k as usize + 2], pos, true);
                     bind_world();
                 }
+                if let Some(pass)=&meshes{pass.draw(&g,matrices[k as usize+2],pos,true);bind_world();}
                 stamp(9 + k as u32);
             }
             d.cmd_end_rendering(c);
@@ -3377,6 +3389,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             render(-1, false);
             full(sky);
             draw_skin(-1);
+            if let Some(pass)=&meshes{pass.draw(&g,proj*view,pos,false);}
             if let Some(pass) = &locations { pass.draw(&g, proj*view, pos, false); }
             #[cfg(feature="editor")]
             if let Some(host)=&mut studio{host.draw(&g,proj*view,w,h);}
@@ -3954,6 +3967,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     if let Some(lab) = lab {
         lab.release(&d);
     }
+    if let Some(pass)=meshes{pass.release(&d);}
     if let Some(pass)=locations{pass.release(&d);}
     if let Some(c) = canvas {
         d.device_wait_idle().unwrap();

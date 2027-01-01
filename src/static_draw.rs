@@ -1,0 +1,443 @@
+//! Lazy static meshes. One resident allocation per catalog entry, shared by every instance.
+use super::*;
+use crate::settlement::{xz, Kit};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
+const TEX: usize = 699064;
+struct Part {
+    spin: bool,
+    pivot: Vec3,
+    v: u64,
+    i: u64,
+    n: [u32; 3],
+}
+fn decode(data: &[u8]) -> Option<Vec<Part>> {
+    if data.get(..8)? != b"ARQSTAT1" {
+        return None;
+    }
+    let u = |i: usize| Some(u32::from_le_bytes(data.get(i..i + 4)?.try_into().ok()?));
+    let count = u(8)?;
+    if !(1..=128).contains(&count) {
+        return None;
+    }
+    let mut p = 12 + 2 * TEX;
+    let mut parts = vec![];
+    for _ in 0..count {
+        let spin = u(p + 8)? != 0;
+        let nv = u(p + 12)?;
+        let n = [u(p + 16)?, u(p + 20)?, u(p + 24)?];
+        if n.iter().any(|k| *k > n[0] || k % 3 != 0) {
+            return None;
+        }
+        let pivot = Vec3::new(
+            f32::from_bits(u(p + 28)?),
+            f32::from_bits(u(p + 32)?),
+            f32::from_bits(u(p + 36)?),
+        );
+        p += 40;
+        let v = (p - 12) as u64;
+        p += nv as usize * 64;
+        let i = (p - 12) as u64;
+        let end = p + n[0] as usize * 4;
+        if data
+            .get(p..end)?
+            .chunks_exact(4)
+            .any(|s| u32::from_le_bytes(s.try_into().unwrap()) >= nv)
+        {
+            return None;
+        }
+        parts.push(Part {
+            spin,
+            pivot,
+            v,
+            i,
+            n,
+        });
+        p = end;
+    }
+    (p == data.len()).then_some(parts)
+}
+type Job = (usize, Vec<u8>, Vec<Part>);
+pub(super) struct Meshes {
+    kit: &'static Kit,
+    tx: Sender<usize>,
+    rx: Receiver<Job>,
+    requested: Vec<bool>,
+    loaded: Vec<Option<(vk::Buffer, Vec<Part>)>>,
+    tex: Image,
+    ready: bool,
+    sampler: vk::Sampler,
+    nearest: vk::Sampler,
+    set: vk::DescriptorSet,
+    pool: vk::DescriptorPool,
+    sl: vk::DescriptorSetLayout,
+    layout: vk::PipelineLayout,
+    pipe: vk::Pipeline,
+    shadow: vk::Pipeline,
+    instances: vk::Buffer,
+    ptr: *mut [f32; 16],
+    draws: Vec<(usize, usize, usize, u32, u32)>,
+    time: [f32; 2],
+    light: [Vec4; 2],
+}
+impl Meshes {
+    pub unsafe fn new(
+        g: &mut Gpu,
+        root: &std::path::Path,
+        kit: &'static Kit,
+        depth: Image,
+        camera: vk::Buffer,
+    ) -> Self {
+        let root = root.join("settlements");
+        let (tx, req) = channel::<usize>();
+        let (send, rx) = sync_channel(2);
+        std::thread::spawn(move || {
+            while let Ok(i) = req.recv() {
+                let file = root.join(format!("{}.arqm", kit.assets[i].name));
+                let data = fs::read(&file).unwrap_or_default();
+                let parts = decode(&data).unwrap_or_else(|| {
+                    eprintln!("Invalid static model {}", file.display());
+                    vec![]
+                });
+                if send.send((i, data, parts)).is_err() {
+                    break;
+                }
+            }
+        });
+        let count = kit.assets.len();
+        let tex = g.image(
+            1024,
+            1024,
+            F::BC1_RGB_UNORM_BLOCK,
+            I::SAMPLED | I::TRANSFER_DST,
+            11,
+            count as u32 * 2,
+        );
+        let instances = g.buffer(4096 * 64, B::VERTEX_BUFFER, true);
+        let d = &g.d;
+        let ty = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
+        let sampler = d
+            .create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .min_filter(vk::Filter::LINEAR)
+                    .mag_filter(vk::Filter::LINEAR)
+                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                    .max_lod(10.),
+                None,
+            )
+            .unwrap();
+        let nearest = d
+            .create_sampler(&vk::SamplerCreateInfo::default(), None)
+            .unwrap();
+        let uniform = vk::DescriptorType::UNIFORM_BUFFER;
+        let sl = d
+            .create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[
+                    vk::DescriptorSetLayoutBinding::default()
+                        .descriptor_type(ty)
+                        .descriptor_count(1)
+                        .stage_flags(Stage::FRAGMENT),
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(1)
+                        .descriptor_type(ty)
+                        .descriptor_count(1)
+                        .stage_flags(Stage::FRAGMENT),
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(2)
+                        .descriptor_type(uniform)
+                        .descriptor_count(1)
+                        .stage_flags(Stage::FRAGMENT),
+                ]),
+                None,
+            )
+            .unwrap();
+        let pool = d
+            .create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(1)
+                    .pool_sizes(&[
+                        vk::DescriptorPoolSize {
+                            ty,
+                            descriptor_count: 2,
+                        },
+                        vk::DescriptorPoolSize {
+                            ty: uniform,
+                            descriptor_count: 1,
+                        },
+                    ]),
+                None,
+            )
+            .unwrap();
+        let set = d
+            .allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(pool)
+                    .set_layouts(&[sl]),
+            )
+            .unwrap()[0];
+        d.update_descriptor_sets(
+            &[
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .descriptor_type(ty)
+                    .image_info(&[vk::DescriptorImageInfo::default()
+                        .image_view(tex.view)
+                        .image_layout(L::SHADER_READ_ONLY_OPTIMAL)
+                        .sampler(sampler)]),
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(1)
+                    .descriptor_type(ty)
+                    .image_info(&[vk::DescriptorImageInfo::default()
+                        .image_view(depth.view)
+                        .image_layout(L::SHADER_READ_ONLY_OPTIMAL)
+                        .sampler(nearest)]),
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(2)
+                    .descriptor_type(uniform)
+                    .buffer_info(&[vk::DescriptorBufferInfo::default()
+                        .buffer(camera)
+                        .range(384)]),
+            ],
+            &[],
+        );
+        let layout = d
+            .create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&[sl])
+                    .push_constant_ranges(&[vk::PushConstantRange::default()
+                        .stage_flags(Stage::VERTEX | Stage::FRAGMENT)
+                        .size(112)]),
+                None,
+            )
+            .unwrap();
+        let make = |shadow| {
+            make_pipeline(
+                std::path::Path::new(""),
+                d,
+                layout,
+                "static_mesh",
+                shadow,
+                false,
+            )
+        };
+        Self {
+            kit,
+            tx,
+            rx,
+            requested: vec![false; count],
+            loaded: (0..count).map(|_| None).collect(),
+            tex,
+            ready: false,
+            sampler,
+            nearest,
+            set,
+            pool,
+            sl,
+            layout,
+            pipe: make(false),
+            shadow: make(true),
+            instances,
+            ptr: g.map(instances).cast(),
+            draws: vec![],
+            time: [0.; 2],
+            light: [Vec4::ZERO; 2],
+        }
+    }
+    unsafe fn upload(&mut self, g: &mut Gpu, (id, data, parts): Job) {
+        if parts.is_empty() {
+            return;
+        }
+        let buf = g.buffer(
+            (data.len() - 12) as u64,
+            B::TRANSFER_SRC | B::VERTEX_BUFFER | B::INDEX_BUFFER,
+            true,
+        );
+        ptr::copy_nonoverlapping(data[12..].as_ptr(), g.map(buf), data.len() - 12);
+        let mut offset = 0;
+        let mut copies = vec![];
+        for layer in 0..2 {
+            for m in 0..11 {
+                let n = 1024u32 >> m;
+                copies.push(
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(offset)
+                        .image_subresource(
+                            sub(Aspect::COLOR, m, 1).base_array_layer(id as u32 * 2 + layer),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: n,
+                            height: n,
+                            depth: 1,
+                        }),
+                );
+                offset += (n.max(4) / 4).pow(2) as u64 * 8;
+            }
+        }
+        debug_assert_eq!(offset, 2 * TEX as u64);
+        g.barrier(
+            self.tex,
+            if self.ready {
+                L::SHADER_READ_ONLY_OPTIMAL
+            } else {
+                L::UNDEFINED
+            },
+            L::TRANSFER_DST_OPTIMAL,
+            0,
+            11,
+        );
+        g.d.cmd_copy_buffer_to_image(g.c, buf, self.tex.im, L::TRANSFER_DST_OPTIMAL, &copies);
+        g.barrier(
+            self.tex,
+            L::TRANSFER_DST_OPTIMAL,
+            L::SHADER_READ_ONLY_OPTIMAL,
+            0,
+            11,
+        );
+        self.loaded[id] = Some((buf, parts));
+        self.ready = true;
+    }
+    pub unsafe fn prepare<G: Biome>(
+        &mut self,
+        g: &mut Gpu,
+        w: &world::World<G>,
+        pos: Vec3,
+        dt: f32,
+        env: &[Vec4],
+        pixels: f32,
+        wait: bool,
+    ) {
+        self.light = [
+            env[0].truncate().extend(env[1].y),
+            Vec4::new(env[5].x, env[7].x, env[1].z, env[3].y),
+        ];
+        self.time[0] += dt;
+        self.time[1] += dt * (env[3].z * 6.).clamp(0., 0.9);
+        let plans = self.kit.nearby(w, xz(pos), 400.);
+        let mut pending = 0;
+        for l in plans.iter().flat_map(|s| &s.lots) {
+            if !self.requested[l.model] && l.pos.distance(pos) < 390. {
+                self.tx.send(l.model).unwrap();
+                self.requested[l.model] = true;
+                pending += 1
+            }
+        }
+        if wait {
+            for _ in 0..pending {
+                if let Ok(job) = self.rx.recv() {
+                    self.upload(g, job)
+                }
+            }
+        } else if let Ok(job) = self.rx.try_recv() {
+            self.upload(g, job)
+        }
+        let mut batches = std::collections::BTreeMap::new();
+        for l in plans.iter().flat_map(|s| &s.lots) {
+            let id = l.model;
+            let Some((_, parts)) = &self.loaded[id] else {
+                continue;
+            };
+            let a = &self.kit.assets[id];
+            let dist = pos.distance(l.pos);
+            if dist > 360. {
+                continue;
+            }
+            let px = pixels / dist.max(1.);
+            let lod = if px > 17. {
+                0
+            } else if px > 7. {
+                1
+            } else {
+                2
+            };
+            let base = Mat4::from_translation(l.pos) * Mat4::from_rotation_y(l.yaw);
+            for (j, p) in parts.iter().enumerate() {
+                if p.n[lod] == 0 {
+                    continue;
+                }
+                let mut mat = base;
+                if p.spin {
+                    let rot = if a.role == "wind" {
+                        Mat4::from_rotation_z(self.time[1])
+                    } else {
+                        Mat4::from_rotation_x(self.time[0] * l.rate)
+                    };
+                    mat *= Mat4::from_translation(p.pivot) * rot * Mat4::from_translation(-p.pivot)
+                }
+                mat.x_axis.w = (id * 2) as f32;
+                mat.y_axis.w = if a.role == "dock" { 3. } else { 0. };
+                batches
+                    .entry((id, j, lod))
+                    .or_insert_with(Vec::new)
+                    .push(mat.to_cols_array());
+            }
+        }
+        self.draws.clear();
+        let mut first = 0;
+        for ((id, j, lod), batch) in batches {
+            if first + batch.len() > 4096 {
+                break;
+            }
+            ptr::copy_nonoverlapping(batch.as_ptr(), self.ptr.add(first), batch.len());
+            self.draws
+                .push((id, j, lod, first as u32, batch.len() as u32));
+            first += batch.len()
+        }
+    }
+    pub unsafe fn draw(&self, g: &Gpu, vp: Mat4, eye: Vec3, shadow: bool) {
+        if self.draws.is_empty() {
+            return;
+        }
+        let (d, c) = (&g.d, g.c);
+        let bind = vk::PipelineBindPoint::GRAPHICS;
+        d.cmd_bind_pipeline(c, bind, if shadow { self.shadow } else { self.pipe });
+        d.cmd_bind_descriptor_sets(c, bind, self.layout, 0, &[self.set], &[]);
+        let data = [
+            vp.x_axis,
+            vp.y_axis,
+            vp.z_axis,
+            vp.w_axis,
+            eye.extend(0.),
+            self.light[0],
+            self.light[1],
+        ];
+        d.cmd_push_constants(
+            c,
+            self.layout,
+            Stage::VERTEX | Stage::FRAGMENT,
+            0,
+            std::slice::from_raw_parts(data.as_ptr().cast(), 112),
+        );
+        for &(id, j, lod, first, count) in &self.draws {
+            let (b, parts) = self.loaded[id].as_ref().unwrap();
+            let p = &parts[j];
+            let a = &self.kit.assets[id];
+            let radius = a.max.abs().max(a.min.abs()).length();
+            if (first..first + count).all(|i| {
+                let m = &*self.ptr.add(i as usize);
+                let v = vp * Vec4::new(m[12], m[13], m[14], 1.);
+                let t = vp.transpose();
+                (0..3).any(|axis| {
+                    v[axis].abs()
+                        > v.w
+                            + radius
+                                * (t.col(axis).truncate().length() + t.w_axis.truncate().length())
+                })
+            }) {
+                continue;
+            }
+            d.cmd_bind_vertex_buffers(c, 0, &[*b, self.instances], &[p.v, 0]);
+            d.cmd_bind_index_buffer(c, *b, p.i, vk::IndexType::UINT32);
+            d.cmd_draw_indexed(c, p.n[lod], count, 0, 0, first)
+        }
+    }
+    pub unsafe fn release(self, d: &Device) {
+        d.destroy_pipeline(self.pipe, None);
+        d.destroy_pipeline(self.shadow, None);
+        d.destroy_pipeline_layout(self.layout, None);
+        d.destroy_descriptor_pool(self.pool, None);
+        d.destroy_descriptor_set_layout(self.sl, None);
+        d.destroy_sampler(self.sampler, None);
+        d.destroy_sampler(self.nearest, None);
+    }
+}

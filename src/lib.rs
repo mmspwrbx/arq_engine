@@ -3,6 +3,7 @@
 mod composition;
 mod kit;
 pub mod location;
+pub mod settlement;
 pub mod ecs;
 pub mod lighting;
 pub mod breeze;

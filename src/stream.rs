@@ -148,6 +148,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     };
     let origin = Vec2::new(x0 as f32, z0 as f32);
     let step = key.step() as f32;
+    let town=if band<3 {crate::settlement::Patch::new(w,origin+Vec2::splat(16.*step),17.*step)}else{Default::default()};
     let mut grid = vec![Vec4::ZERO; CELLS * if near { NEAR_LAYERS } else { 3 }];
     let (mut lo, mut hi, mut wet) = (f32::MAX, f32::MIN, false);
     let mut groups: [Vec<Pose>; 70] = std::array::from_fn(|_| vec![]);
@@ -171,7 +172,8 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
             let x = origin.x + i as f32 * step;
             let z = origin.y + j as f32 * step;
             let ch = w.channel(x, z);
-            let data = w.sample_channel(x, z, ch);
+            let mut data = w.sample_channel(x, z, ch);
+            data.x=town.sample(Vec2::new(x,z),data.x).0;
             grid[k] = data;
             grid[CELLS + k].w = ch.x;
             wet |= data.x <= ch.x + 0.08;
@@ -189,7 +191,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
             if near {
                 let x = origin.x + i as f32;
                 let z = origin.y + j as f32;
-                let trail = Bm::wear(w, x, z);
+                let trail = Bm::wear(w, x, z).max(town.sample(Vec2::new(x,z),grid[k].x).1);
                 let a = grid[k];
                 grid[2 * CELLS + k] = Vec4::new(
                     w.rockiness(a.z, normal.y),
@@ -232,6 +234,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                 }
             }
             let local = Vec2::new(p.x, p.z) - origin;
+            if town.clear(Vec2::new(p.x,p.z),2.6){continue}
             if near {
                 if let Some((axes, peak)) = Bm::drift_shape(&v) {
                     stamp(&mut grid[3 * CELLS..], origin, &v, axes, peak);
@@ -488,8 +491,8 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
         if (0..=32).contains(&i) && (0..=32).contains(&j) {
             grid[(j * 33 + i) as usize].x
         } else {
-            w.sample_at(origin.x + i as f32 * step, origin.y + j as f32 * step)
-                .x
+            let p=origin+Vec2::new(i as f32,j as f32)*step;
+            town.sample(p,w.sample_at(p.x,p.y).x).0
         }
     };
     let mut border = Vec::with_capacity(128);
@@ -575,6 +578,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                 group.retain(|v| !s.clears(Vec3::new(v[3], v[7], v[11]), margin));
             }
         }
+        if m!=0 && m!=42 {group.retain(|v| !town.clear(Vec2::new(v[3],v[11]),if m>=33&&m<=40{0.24}else{1.7}));}
         if group.is_empty() {
             continue;
         }
@@ -605,6 +609,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
                 }
                 let [a, b, c, d] = corners.map(|v| v.x);
                 let root = base + Vec3::new(i as f32 * step, a, j as f32 * step);
+                if town.clear(Vec2::new(root.x+4.,root.z+4.),5.7){continue}
                 // The affine basis fits triangle ABC. The vertex shader adds
                 // the fourth corner correction across the B-C diagonal.
                 let delta = d + a - b - c;
