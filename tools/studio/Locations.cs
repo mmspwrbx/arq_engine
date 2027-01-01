@@ -89,10 +89,20 @@ partial class Studio{
   foreach(string n in new[]{"1070","42","98765"})presets.Children.Add(Btn(n,()=>{seed.Text=n;Survey();}));
   section.Children.Add(presets);
   section.Children.Add(Btn("Preview Placement",Survey,true));
+  if(provider!=null&&File.Exists(Path.Combine(provider.Assets,"settlements","layout.txt"))){
+   section.Children.Add(Btn("Preview settlements",()=>Survey(true)));
+   if(!placement)SettlementRules();
+  }
   if(placement){
    section.Children.Add(Btn("Return to Local",ReturnLocal));
    var accepted=candidates.Where(x=>x[1]=="Accepted").ToArray();
    Hint(accepted.Length+" accepted   ·   "+(candidates.Count-accepted.Length)+" rejected     /     Select to focus");
+   if(accepted.Length>0&&accepted[0].Length==9){
+    diagram=new Canvas{Width=190,Height=190,Background=Color(panel)};
+    section.Children.Add(new Viewbox{Child=diagram,MaxHeight=280});
+    Hint("Lots · gold entrances · paths");
+    ShowPlan(accepted.FirstOrDefault(x=>x[7]==pose)??accepted[0]);
+   }
    Heading("Accepted sites");
    foreach(var row in accepted)SiteButton(row);
    Heading("Rejected sites");
@@ -133,7 +143,7 @@ partial class Studio{
  void Mark(string[] row){marker="marker\t"+String.Join("\t",row.Skip(4).Take(3))+"\t"+location.Rules[7]+"\t"+(row[1]=="Accepted"?"1":"0");}
  void SiteButton(string[] row){
   var b=ActionIcon("CenterView","X "+row[4]+"    Z "+row[6],row[1]+"   /   cell "+row[2]+", "+row[3],()=>{
-   pose=row[7];Mark(row);Send(preview,marker);Send(preview,"goto\t"+pose);Notify(row[1]+"   /   X "+row[4]+"   Z "+row[6]);
+   pose=row[7];Mark(row);ShowPlan(row);Send(preview,marker);Send(preview,"goto\t"+pose);Notify(row[1]+"   /   X "+row[4]+"   Z "+row[6]);
   });
   b.IsEnabled=row[7]!="";b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Background=Color(row[1]=="Accepted"?hot:panel);section.Children.Add(b);
  }
@@ -141,22 +151,68 @@ partial class Studio{
  void ResetPlacement(){
   End(survey);survey=null;placement=false;candidates.Clear();pose=draft=null;
  }
+ Canvas diagram;
+ void ShowPlan(string[] row){
+  if(diagram==null||row.Length!=9)return;
+  diagram.Children.Clear();if(row[8]=="-")return;
+  foreach(string record in row[8].Split('|')){
+   var f=record.Split(',');var p=new PointCollection();
+   for(int i=1;i+1<f.Length;i+=2)p.Add(new Point(95+double.Parse(f[i],CultureInfo.InvariantCulture),95+double.Parse(f[i+1],CultureInfo.InvariantCulture)));
+   if(p.Count==2)diagram.Children.Add(new System.Windows.Shapes.Polyline{Points=p,Stroke=Color(muted),StrokeThickness=2});
+   if(p.Count==5){
+    var door=p[4];p.RemoveAt(4);
+    diagram.Children.Add(new System.Windows.Shapes.Polygon{Points=p,Stroke=Color(ink),Fill=Color(hot),ToolTip=f[0]});
+    var dot=new System.Windows.Shapes.Ellipse{Width=3,Height=3,Fill=Color(gold),ToolTip=f[0]};
+    Canvas.SetLeft(dot,door.X-1.5);Canvas.SetTop(dot,door.Y-1.5);diagram.Children.Add(dot);
+   }
+  }
+ }
+ void SettlementRules(){
+  var path=Path.Combine(provider.Assets,"settlements","layout.txt");
+  var original=File.ReadAllText(path);
+  var fields=original.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+  if(fields.Length<4)return;
+  Heading("Settlement rules");
+  var labels=new[]{"Chance %","Cell width (m)","Max models","Grading (cm)"};
+  var lo=new[]{0,480,3,20};var hi=new[]{100,1600,20,180};
+  var inputs=labels.Select((label,i)=>Entry(label,fields[i])).ToArray();
+  for(int j=0;j<4;j++)WheelNumber(inputs[j],lo[j],hi[j],1,"0");
+  var limits=new List<Func<string>>();
+  var parent=section;section=new StackPanel();
+  foreach(var row in File.ReadLines(Path.Combine(Path.GetDirectoryName(path),"catalog.txt")).Where(x=>x.Length>0&&x[0]!='#')){
+   var f=row.Split(' ');if(f.Length<15)continue;
+   string id=f[0];int max=int.Parse(f[14]);
+   var rule=fields.Skip(4).FirstOrDefault(t=>t.StartsWith(id+"="));
+   var input=Entry(id,rule==null?max.ToString():rule.Split('=')[1]);
+   WheelNumber(input,0,max,1,"0");
+   limits.Add(()=>{int v;return !int.TryParse(input.Text,out v)||v<0||v>max?null:v==max?"":id+"="+v;});
+  }
+  parent.Children.Add(new Expander{Header=Text("Model limits",muted),Content=section});section=parent;
+  section.Children.Add(Btn("Save settlement rules",()=>{
+   int v;var rows=limits.Select(read=>read()).ToArray();
+   if(rows.Contains(null)||inputs.Where((t,i)=>!int.TryParse(t.Text,out v)||v<lo[i]||v>hi[i]).Any()){Notify("Check settlement values.");return;}
+   if(File.ReadAllText(path)!=original){Notify("Settings changed on disk. Reload before saving.");return;}
+   File.WriteAllText(path,String.Join(" ",inputs.Select(t=>t.Text.Trim()).Concat(rows.Where(x=>x!="")))+"\n",Utf);
+   RefreshDetails();Notify("Saved. Preview settlements to refresh.");
+  }));
+ }
  void ReturnLocal(){
   ResetPlacement();grid=true;StartPreview(false);RefreshDetails();UpdateRun();
  }
- void Survey(){
+ void Survey(){Survey(false);}
+ void Survey(bool towns){
   if(playing||location==null||current==""||Alive(job))return;
   if(provider==null){Provider();if(provider==null)return;}
   int seed;
   if(!int.TryParse(placementSeed,out seed)||seed<0||seed>2000000000){Notify("Seed must be in 0..2000000000");return;}
-  if(objects.Length==0){Notify("Add at least one mesh to this location.");return;}
-  if(!File.Exists(provider.Binary(provider.Preview))){var page=location;Build("build",provider,true,()=>{if(page==location)Survey();});return;}
+  if(!towns&&objects.Length==0){Notify("Add at least one mesh to this location.");return;}
+  if(!File.Exists(provider.Binary(provider.Preview))){var page=location;Build("build",provider,true,()=>{if(page==location)Survey(towns);});return;}
   End(survey);survey=null;
   var dir=Path.Combine(StateDir,"placement");Directory.CreateDirectory(dir);
   var file=Path.Combine(dir,"draft-"+Process.GetCurrentProcess().Id+".location");
   string snapshot=String.Join(" ",location.Rules)+"\n"+current.Replace('\x1e','\n');
   File.WriteAllText(file,snapshot,Utf);
-  var info=Setup(provider.Binary(provider.Preview),"--sites "+seed,StateDir,StateDir);
+  var info=Setup(provider.Binary(provider.Preview),(towns?"--settlements ":"--sites ")+seed,StateDir,StateDir);
   info.EnvironmentVariables["ARQ_STUDIO_ASSETS"]=provider.Assets;
   info.EnvironmentVariables["ARQ_LOCATION_DRAFT"]=file;
   Notify("Checking terrain   /   seed "+seed);
@@ -170,7 +226,7 @@ partial class Studio{
     if(snapshot!=String.Join(" ",location.Rules)+"\n"+current.Replace('\x1e','\n')){Notify("Template changed. Run Preview Placement again.");return;}
     candidates.Clear();
     foreach(string row in lines.Split('\n')){
-     var item=row.TrimEnd('\r').Split('\t');if(item.Length==8&&item[0]=="#site")candidates.Add(item);
+     var item=row.TrimEnd('\r').Split('\t');if(item.Length==(towns?9:8)&&item[0]=="#site")candidates.Add(item);
     }
     var first=candidates.FirstOrDefault(x=>x[1]=="Accepted")??candidates.FirstOrDefault(x=>x[7]!="");
     if(first==null){Notify("No candidate cells. Check the density and chance.");return;}

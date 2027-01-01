@@ -167,7 +167,7 @@ impl Plan {
             if a.role == "flow" {
                 let q = lot.local(p);
                 if q.x > 4.38 && q.x < 7.5 && q.y.abs() < 3. {
-                    let cut = smoothstep(4.38, 4.72, q.x)
+                    let cut = smoothstep(4.38, 4.68, q.x)
                         * (1. - smoothstep(6.6, 7.5, q.x))
                         * (1. - smoothstep(1.7, 3., q.y.abs()));
                     y = y.min(lot.pos.y - 0.8 * cut);
@@ -175,7 +175,7 @@ impl Plan {
             }
             let terrace = if a.role == "flow" {
                 let q = lot.local(p);
-                1.32 * smoothstep(4.85, 11., q.y) * smoothstep(-1.51, -0.75, q.x)
+                1.32 * ((q.y - 4.85) / 6.15).clamp(0., 1.) * smoothstep(-1.51, -0.75, q.x)
             } else {
                 0.
             };
@@ -228,6 +228,18 @@ impl Kit {
         let spacing = n()?.clamp(480, 1600) as f32;
         let capacity = n()?.clamp(3, 20) as usize;
         let relief = n()?.clamp(20, 180) as f32 / 100.;
+        // Optional per-model count overrides, e.g. ID=0 disables just that asset.
+        for rule in opt {
+            let (id, value) = rule.split_once('=').ok_or("bad count override")?;
+            let a = assets
+                .iter_mut()
+                .find(|a| a.name == id)
+                .ok_or("unknown model")?;
+            a.limit = value
+                .parse::<usize>()
+                .map_err(|_| "bad count")?
+                .min(a.limit);
+        }
         if assets.is_empty() || assets.len() > 64 {
             return Err("invalid static kit size".into());
         }
@@ -453,6 +465,31 @@ impl Kit {
                 && plan.lots.len() >= 3
             {
                 self.waterside(w, &mut plan, &trunk);
+                // Continue across the courtyard when the footprint extends beyond the steps.
+                for lot in &plan.lots {
+                    let a = &self.assets[lot.model];
+                    if a.rise <= 0. {
+                        continue;
+                    }
+                    let front = if a.role == "flow" {
+                        11.
+                    } else {
+                        a.max.z + 0.35
+                    };
+                    if front - a.steps < 0.45 {
+                        continue;
+                    }
+                    let start = lot.point(Vec2::new(a.door.x, front));
+                    let end = lot.point(Vec2::new(a.door.x, a.steps));
+                    if let Some(join) = plan
+                        .roads
+                        .iter()
+                        .map(|r| r.1)
+                        .find(|v| xz(*v).distance(start) < 0.02)
+                    {
+                        plan.roads.push(Road(join, at(end, lot.pos.y), 0.84));
+                    }
+                }
                 return Ok(plan);
             }
         }

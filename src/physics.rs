@@ -310,6 +310,7 @@ mod tests {
         let (request, _jobs) = mpsc::sync_channel(1);
         let (_worker, receive) = mpsc::channel();
         let tile = Tile {
+            town: Default::default(),
             ledges: HashMap::new(),
             grid: vec![Vec2::ZERO; 1089],
             obs: vec![Obstacle {

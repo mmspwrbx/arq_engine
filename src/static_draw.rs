@@ -61,6 +61,8 @@ pub(super) struct Meshes {
     kit: &'static Kit,
     tx: Sender<usize>,
     rx: Receiver<Job>,
+    staging: Vec<(vk::Buffer, *mut u8, usize)>,
+    uploads: usize,
     requested: Vec<bool>,
     loaded: Vec<Option<(vk::Buffer, Vec<Part>)>>,
     tex: Image,
@@ -225,6 +227,8 @@ impl Meshes {
             kit,
             tx,
             rx,
+            staging: Vec::new(),
+            uploads: 0,
             requested: vec![false; count],
             loaded: (0..count).map(|_| None).collect(),
             tex,
@@ -248,12 +252,46 @@ impl Meshes {
         if parts.is_empty() {
             return;
         }
+        // The previous frame fence has signalled. Reuse staging across uploads.
+        let len = data.len() - 12;
+        if let Some(idx) = self
+            .staging
+            .iter()
+            .enumerate()
+            .skip(self.uploads)
+            .find_map(|(i, b)| (b.2 >= len).then_some(i))
+        {
+            self.staging.swap(self.uploads, idx);
+        } else {
+            let size = len.next_power_of_two();
+            let b = g.buffer(size as u64, B::TRANSFER_SRC, true);
+            self.staging.insert(self.uploads, (b, g.map(b), size));
+        }
+        let (source, map, _) = self.staging[self.uploads];
+        self.uploads += 1;
+        ptr::copy_nonoverlapping(data[12..].as_ptr(), map, len);
         let buf = g.buffer(
-            (data.len() - 12) as u64,
-            B::TRANSFER_SRC | B::VERTEX_BUFFER | B::INDEX_BUFFER,
-            true,
+            len as u64,
+            B::TRANSFER_DST | B::VERTEX_BUFFER | B::INDEX_BUFFER,
+            false,
         );
-        ptr::copy_nonoverlapping(data[12..].as_ptr(), g.map(buf), data.len() - 12);
+        g.d.cmd_copy_buffer(
+            g.c,
+            source,
+            buf,
+            &[vk::BufferCopy::default().size(len as u64)],
+        );
+        g.d.cmd_pipeline_barrier(
+            g.c,
+            P::TRANSFER,
+            P::VERTEX_INPUT,
+            vk::DependencyFlags::empty(),
+            &[vk::MemoryBarrier::default()
+                .src_access_mask(A::TRANSFER_WRITE)
+                .dst_access_mask(A::INDEX_READ | A::VERTEX_ATTRIBUTE_READ)],
+            &[],
+            &[],
+        );
         let mut offset = 0;
         let mut copies = vec![];
         for layer in 0..2 {
@@ -286,7 +324,7 @@ impl Meshes {
             0,
             11,
         );
-        g.d.cmd_copy_buffer_to_image(g.c, buf, self.tex.im, L::TRANSFER_DST_OPTIMAL, &copies);
+        g.d.cmd_copy_buffer_to_image(g.c, source, self.tex.im, L::TRANSFER_DST_OPTIMAL, &copies);
         g.barrier(
             self.tex,
             L::TRANSFER_DST_OPTIMAL,
@@ -307,6 +345,7 @@ impl Meshes {
         pixels: f32,
         wait: bool,
     ) {
+        self.uploads = 0;
         self.light = [
             env[0].truncate().extend(env[1].y),
             Vec4::new(env[5].x, env[7].x, env[1].z, env[3].y),
