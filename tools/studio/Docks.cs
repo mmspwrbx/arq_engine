@@ -23,7 +23,7 @@ partial class Studio{
  int[] slots={0,1,2};
  string[] locations={"Upper left","Lower left","Right"};
  double leftWidth=270,rightWidth=318,split=.48,lowerHeight=175;
- static readonly string layoutPath=Kit+@"\layout.txt";
+ static string layoutPath {get{return Path.Combine(Kit,"layout.txt");}}
  void ReadLayout(){
   if(!File.Exists(layoutPath))return;
   var data=File.ReadAllText(layoutPath).Split(' ');if(data.Length!=9)return;
@@ -126,7 +126,7 @@ partial class Studio{
  }
  void UpdateRun(){
   if(halt==null)return;
-  halt.IsEnabled=playing||Alive(job);halt.Opacity=halt.IsEnabled?1:.4;
+  halt.IsEnabled=playing||placement||Alive(job);halt.Opacity=halt.IsEnabled?1:.4;
   playControl.IsEnabled=!halt.IsEnabled;playControl.Opacity=playControl.IsEnabled?1:.4;
  }
 }

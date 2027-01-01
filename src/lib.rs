@@ -1,4 +1,8 @@
 //! ARQ procedural renderer for Windows x64 and Vulkan 1.3.
+#[cfg_attr(not(feature="editor"),allow(dead_code))]
+mod composition;
+mod kit;
+pub mod location;
 pub mod ecs;
 pub mod lighting;
 pub mod breeze;

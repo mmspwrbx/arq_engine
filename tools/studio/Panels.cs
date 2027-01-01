@@ -20,16 +20,17 @@ using Dict = System.Collections.Generic.Dictionary<string, object>;
 partial class Studio {
  TextBox[] worldInputs;bool detailsBusy;
  static readonly string[] meshNames={"Cabin","Pine","Granite","Signpost","Crate","Beacon"};
- void SpawnProp(int j){if(!playing)Send(preview,"spawn\t"+j);}
+ void SpawnProp(int j){if(!playing&&!placement)Send(preview,"spawn\t"+j);}
  void RefreshTree(){
   if(hierarchy==null||header==null)return;hierarchy.Children.Clear();
   string filter=search.Text;var world=header[5].StartsWith("1 ");
   if((world||sample)&&(world?"Procedural World":"Alpine").IndexOf(filter,StringComparison.OrdinalIgnoreCase)>=0)TreeRow(world?"Procedural World":"Alpine", "0",true);
+  if(location!=null){var b=ActionIcon("WorldEnvironment","Location Prefab","Edit placement rules",()=>{if(!placement)Cmd("select\t0");});b.Background=Color(selected=="0"||placement?hot:well);b.HorizontalContentAlignment=HorizontalAlignment.Left;hierarchy.Children.Add(b);if(placement)return;}
   foreach(var group in objects.Where(o=>(o[2]+" "+o[3]+" "+o[0]).IndexOf(filter,StringComparison.OrdinalIgnoreCase)>=0).GroupBy(o=>o[2])){
    hierarchy.Children.Add(Block(Text("  ▾  "+group.Key+"   "+group.Count(),muted),panel,5));
    foreach(var row in group)TreeRow((row[1]=="0"?"":"     ")+row[3],row[0],false);
   }
-  if(!world&&!sample&&objects.Length==0)hierarchy.Children.Add(Block(Text("Empty scene    /    + Add",muted),panel,9));
+  if(location==null&&!world&&!sample&&objects.Length==0)hierarchy.Children.Add(Block(Text("Empty scene    /    + Add",muted),panel,9));
  }
  void TreeRow(string text,string id,bool world){
   var b=ActionIcon(world?"WorldEnvironment":"Node3D",text,"Select "+text,()=>Cmd("select\t"+id));b.Background=Color(selected==id?hot:well);b.HorizontalContentAlignment=HorizontalAlignment.Left;
@@ -103,7 +104,8 @@ partial class Studio {
   if(header==null)return;detailsBusy=true;RefreshTree();inspector.Children.Clear();section=inspector;inspector.IsEnabled=!playing;
   if(skyDraft){skyDraft=false;Send(preview,"state\t"+selected+"\t"+current);}
   var o=objects.FirstOrDefault(a=>a[0]==selected);
-  if(o==null){
+  if(location!=null&&(o==null||placement))LocationInspector();
+  else if(o==null){
    if(header[5].StartsWith("1 ")){
     section.Children.Add(LabelIcon("WorldEnvironment","Procedural World"));
     var val=header[5].Split(' ');biome=val[3];weather=val[6];worldInputs=new TextBox[8];

@@ -211,6 +211,7 @@ pub struct World<B: Biome> {
     pub detail: Noise,
     joints: Noise,
     pub region: B,
+    pub(crate) sites: crate::location::Cache,
     cache: RefCell<HashMap<(i32, i32, bool), Divide>>,
 }
 impl<B: Biome> World<B> {
@@ -238,6 +239,7 @@ impl<B: Biome> World<B> {
             detail: noise(seed + 57, B::NOISE[2], 2),
             joints,
             region: B::new(seed),
+            sites: Default::default(),
             cache: Default::default(),
         }
     }
@@ -368,6 +370,8 @@ pub trait Biome: Sized + 'static {
     ) -> usize {
         rng.i(4) as usize
     }
+    fn locations()->Option<&'static crate::location::Catalog>{None}
+    fn location_biome(_sample:Vec4)->u32{1}
     const RIVERBED: bool = false;
     const CELL_DETAIL: Option<CellDetail> = None;
     /// Optional terrain lip template at slot 69, shared with climbing contacts.

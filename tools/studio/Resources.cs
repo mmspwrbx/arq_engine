@@ -18,7 +18,7 @@ using Avalon = ICSharpCode.AvalonEdit;
 using Dict = System.Collections.Generic.Dictionary<string, object>;
 partial class Studio{
  TreeView resources;TextBox resourceFilter;
- readonly HashSet<string> expanded=new HashSet<string>{"res://","res://scenes","res://src"};
+ readonly HashSet<string> expanded=new HashSet<string>{"res://","res://scenes","res://locations","res://src"};
  FrameworkElement ResourceTree(){
   var dock=new DockPanel();var bar=new DockPanel{Margin=new Thickness(0,0,0,4)};
   resourceFilter=Box("");resourceFilter.ToolTip="Filter resources";resourceFilter.TextChanged+=(s,e)=>RefreshAssets();
@@ -57,6 +57,7 @@ partial class Studio{
    add("scenes/"+Project.Relative(folder,file),"PackedScene",file,()=>{if(prefab)Cmd("instance\t"+file);else ActivateScene(file,false);});
   }
   if(!sample){
+   foreach(var file in Files(LocationFolder).Where(IsLocation))add("locations/"+Path.GetFileName(file),"WorldEnvironment","Location Prefab   /   "+file,()=>ActivateScene(file,false));
    foreach(var file in Files(project.Source).Where(Editable))add("src/"+Project.Relative(project.Source,file),"Script",file,()=>Go(file,1,1));
    foreach(var file in Files(project.Assets).Where(f=>Regex.IsMatch(f,@"\.(png|jpe?g|rgba|wav|ogg|mp3|webp|dds|ktx2|glb|gltf|mesh|anim|json|toml|glsl)$",RegexOptions.IgnoreCase))){
     add("assets/"+Project.Relative(project.Assets,file),"File",file,()=>{if(Editable(file))Go(file,1,1);else MessageBox.Show(Project.Relative(project.Root,file)+"\n"+new FileInfo(file).Length+" bytes   ·   read only","Resource");});

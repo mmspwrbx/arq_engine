@@ -1,7 +1,7 @@
 param([switch]$Run,[switch]$ShellOnly)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$out="$root/target/editor-project-system"
+$out="$root/target/location-authoring"
 New-Item -ItemType Directory -Force "$out/content/spv" | Out-Null
 if(!$ShellOnly){
  & "$PSScriptRoot/cargo.ps1" -root $root -command @('build','--features','editor','--bin','arq-editor')
@@ -11,6 +11,7 @@ if(!$ShellOnly){
  if($LASTEXITCODE){throw 'Asset build failed'}
 }
 $package="$out/AvalonEdit.nupkg"
+if(Test-Path "$root/target/editor-project-system/AvalonEdit.nupkg"){$package="$root/target/editor-project-system/AvalonEdit.nupkg"}
 if(!(Test-Path -LiteralPath $package)){
  Invoke-WebRequest -UseBasicParsing -Uri 'https://api.nuget.org/v3-flatcontainer/avalonedit/6.3.1.120/avalonedit.6.3.1.120.nupkg' -OutFile $package
 }

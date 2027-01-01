@@ -80,11 +80,16 @@ fn tile<G: Biome>(w: &World<G>, (x, z): Key, shape: fn(&Item) -> Option<Obstacle
             grid.push(Vec2::new(w.sample_channel(a, b, c).x, c.x));
         }
     }
-    let obs = G::near_patch(w, origin, 32)
+    let site = crate::location::tile(w, origin);
+    let mut obs: Vec<_> = G::near_patch(w, origin, 32)
         .iter()
         .filter(|v| key(v.pos) == (x, z))
+        .filter(|v| v.id >= 10 || !site.is_some_and(|s| s.clears(v.pos, 2.)))
         .filter_map(shape)
         .collect();
+    if let Some(s) = site {
+        obs.extend(G::locations().unwrap().obstacles(s));
+    }
     let mut ledges = HashMap::<Key, Vec<_>>::new();
     if G::LEDGES {
         for lip in crate::ledges::bake(w.seed, origin, |k| grid[k].x, |k| grid[k].y) {

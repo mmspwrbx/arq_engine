@@ -67,7 +67,7 @@ sealed class Project {
   write(".gitignore","/target/\n");return Load(root,engine);
  }
  public string Binary(string name){return Local(Root,@"target\release\"+name+".exe");}
- public string Work {get{string dir=Local(Root,@"target\editor-project-system");Directory.CreateDirectory(dir);return dir;}}
+ public string Work {get{string dir=Local(Root,@"target\location-authoring");Directory.CreateDirectory(dir);return dir;}}
 }
 
 partial class Studio : Window {
@@ -106,7 +106,7 @@ partial class Studio : Window {
  string current="",saved="",scenePath,site="forest",lastGeneration="",worldFile;
  bool playing,sample,waiting,grid=true;int tool,epoch;
  string[] header;string[][] objects=new string[0][];string selected="0";
- void Cmd(string command){if(Alive(doc))Send(doc,command);}
+ void Cmd(string command){if(placement){Notify("Return to Local before editing.");return;}if(Alive(doc))Send(doc,command);}
  void Notify(string msg){status.Text=msg;Log(msg);}
  void State(string msg){
   if(!msg.StartsWith("state\t")){Notify(msg);return;}
@@ -139,9 +139,10 @@ partial class Studio : Window {
  IEnumerable<string> Recent(){return File.Exists(Recents)?File.ReadAllLines(Recents).Where(Directory.Exists):new string[0];}
  void SaveScene(){
   if(playing||current=="")return;
+  if(location!=null){SaveLocation(location);return;}
   Cmd("save\t"+scenePath);Notify("Save requested   /   "+Path.GetFileName(scenePath));
  }
- void ShutdownProject(){epoch++;SaveLayout();doc=null;Stop();StopPreview();foreach(var page in scenes)End(page.Host);scenes.Clear();layout=null;CloseCode();project=null;}
+ void ShutdownProject(){ResetPlacement();location=null;epoch++;SaveLayout();doc=null;Stop();StopPreview();foreach(var page in scenes)End(page.Host);scenes.Clear();layout=null;CloseCode();project=null;}
  void StopPreview(){var old=preview;preview=null;if(Alive(old)){Send(old,"quit");Task.Run(()=>{if(!old.WaitForExit(3000))End(old);});}}
  bool Leave(){
   if(!CheckTabs())return false;

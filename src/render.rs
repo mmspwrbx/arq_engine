@@ -1,3 +1,5 @@
+#[path="location_draw.rs"]
+mod location_draw;
 #[path = "skin.rs"]
 mod skin;
 #[path = "weather_audio.rs"]
@@ -359,7 +361,7 @@ unsafe fn make_pipeline(
         } else {
             name
         };
-        let data = if shader == "beams" {
+        let data = if shader=="preview"{if suffix=="v"{include_bytes!("../shaders/editor/preview.v.spv").to_vec()}else{include_bytes!("../shaders/editor/preview.f.spv").to_vec()}}else if shader == "beams" {
             include_bytes!("../shaders/beams.f.spv").to_vec()
         } else {
             fs::read(dir.join(format!("{shader}.{suffix}.spv"))).unwrap()
@@ -1143,6 +1145,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let mut studio=dock.map(|p0|editor::runtime::Preview::new(&mut g,stage,p,p0));
     #[cfg(feature="editor")]
     let show_ui=show_ui && studio.is_none();
+    let mut locations=G::locations().filter(|c|!c.is_empty()).map(|cat|location_draw::Pass::new(&mut g,cat));
     let mut canvas = show_ui.then(|| canvas::Canvas::new(&mut g, &content, stage, p));
     let mut off = 0;
     g.begin();
@@ -2902,12 +2905,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
             ui.transition = false
         }
 
-        d.cmd_bind_vertex_buffers(
-            c,
-            0,
-            &[verts, if indirect { output } else { instances }],
-            &[0, 0],
-        );
+        let bind_world = || d.cmd_bind_vertex_buffers(c, 0, &[verts, if indirect { output } else { instances }], &[0, 0]);
+        bind_world();
         d.cmd_bind_index_buffer(c, indices, 0, vk::IndexType::UINT32);
         let bind = |m: usize| {
             d.cmd_bind_descriptor_sets(
@@ -3234,6 +3233,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     .layer_count(1)
                     .depth_attachment(&attachment(shadow, true, false)),
             );
+            if let Some(pass)=&mut locations{pass.prepare(&stream);}
             for k in 0..4 {
                 let x = k % 2 * 2048;
                 let y = k / 2 * 2048;
@@ -3241,6 +3241,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 d.cmd_set_scissor(c, 0, &[rect(2048, 2048).offset(vk::Offset2D { x, y })]);
                 render(k, false);
                 draw_skin(k);
+                if let Some(pass) = &locations {
+                    pass.draw(&g, matrices[k as usize + 2], pos, true);
+                    bind_world();
+                }
                 stamp(9 + k as u32);
             }
             d.cmd_end_rendering(c);
@@ -3290,8 +3294,11 @@ pub unsafe fn run<G: Project>(config: Launch) {
             render(-1, false);
             full(sky);
             draw_skin(-1);
+            if let Some(pass) = &locations { pass.draw(&g, proj*view, pos, false); }
             #[cfg(feature="editor")]
             if let Some(host)=&mut studio{host.draw(&g,proj*view,w,h);}
+            // Kit instances and editor overlays replace both vertex bindings.
+            bind_world();
             d.cmd_end_rendering(c);
             stamp(2);
             let copy = |a: Image, b: Image, aspect| {
@@ -3827,6 +3834,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     }
     #[cfg(feature="editor")]
     if let Some(host)=studio{host.release(&d);}
+    if let Some(pass)=locations{pass.release(&d);}
     if let Some(c) = canvas {
         d.device_wait_idle().unwrap();
         c.release(&d)

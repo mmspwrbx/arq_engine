@@ -60,7 +60,7 @@ pub unsafe fn preview<G: Project>() {
         Some("ridge") => "ridge",
         _ => "forest",
     };
-    let args = vec![
+    let mut args = vec![
         "play".into(),
         "flightcam".into(),
         "silent".into(),
@@ -69,12 +69,18 @@ pub unsafe fn preview<G: Project>() {
         format!("hour={}", hour as f32 / 10.),
         format!("weather={weather}"),
     ];
+    if let Ok(p) = std::env::var("ARQ_LOCATION_POSE") {
+        args.push(format!("pose={p}"));
+    }
     run::<G>(Launch {
         content,
         output: std::env::current_dir().unwrap(),
         args,
         tag,
-        seed: s.seed,
+        seed: std::env::var("ARQ_LOCATION_SEED")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(s.seed),
     })
 }
 pub fn launch() {

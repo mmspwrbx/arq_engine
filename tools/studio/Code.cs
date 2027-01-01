@@ -33,7 +33,7 @@ partial class Studio{
  Grid pages;
  StackPanel titles;
  TextBox find,replace,line;
- TextBlock analyzerStatus,location;
+ TextBlock analyzerStatus,cursorLocation;
  DispatcherTimer sync;
  bool inCode;
  string folder;
@@ -60,8 +60,8 @@ partial class Studio{
   find.KeyDown+=(s,e)=>{if(e.Key==Key.Enter)Next();};line.KeyDown+=(s,e)=>{if(e.Key==Key.Enter)Jump();};
   Docked(view,Block(new WrapPanel{Children={find,Btn("Find next",Next),replace,Btn("Replace",Replace),Btn("All",ReplaceAll),line,Btn("Go",Jump),
    Btn("Complete",()=>Query("completion")),Btn("Hover",()=>Query("hover")),Btn("Definition",()=>Query("definition"))}},panel,4));
-  analyzerStatus=Text("Rust analyzer   /   starting",mint,12);location=Text("",muted,12);
-  Docked(view,Block(Row(analyzerStatus,location),panel,4),Dock.Bottom);
+  analyzerStatus=Text("Rust analyzer   /   starting",mint,12);cursorLocation=Text("",muted,12);
+  Docked(view,Block(Row(analyzerStatus,cursorLocation),panel,4),Dock.Bottom);
   pages=new Grid();view.Children.Add(pages);
   return g;
  }
@@ -99,7 +99,7 @@ partial class Studio{
    }
    if(changes.Remove(tab))DidChange(tab);
   }
-  if(active!=null)location.Text="        Ln "+active.Box.TextArea.Caret.Line+"    Col "+active.Box.TextArea.Caret.Column+"     UTF-8     "+Project.Relative(project.Root,active.File);
+  if(active!=null)cursorLocation.Text="        Ln "+active.Box.TextArea.Caret.Line+"    Col "+active.Box.TextArea.Caret.Column+"     UTF-8     "+Project.Relative(project.Root,active.File);
  }
  static IHighlightingDefinition Syntax(string file){
   var ext=Path.GetExtension(file);bool toml=ext==".toml",md=ext==".md";

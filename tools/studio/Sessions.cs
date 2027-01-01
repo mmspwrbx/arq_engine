@@ -20,6 +20,7 @@ partial class Studio{
  sealed class Page {
   public string File,Last="",Packet;
   public Process Host;
+  public string[] Rules;public string SavedRules,PendingRules;
   public bool Dirty,Sync;
  }
  readonly List<Page> scenes=new List<Page>();
@@ -38,29 +39,34 @@ partial class Studio{
   if(playing)return;
   var page=scenes.FirstOrDefault(x=>String.Equals(x.File,file,StringComparison.OrdinalIgnoreCase));
   if(page!=null&&page.Host==doc){Workspace(0);return;}
-  StopPreview();lastGeneration=current=saved="";selected="0";waiting=false;header=null;
-  scenePath=file;
+  ResetPlacement();StopPreview();lastGeneration=current=saved="";selected="0";waiting=false;header=null;
+  scenePath=file;location=null;
   if(page==null){
-   page=new Page{File=file};scenes.Add(page);
+   page=new Page{File=file};
+   if(IsLocation(file)){
+    location=page;page.Rules=ReadRules(file,create);page.SavedRules=String.Join(" ",page.Rules);
+   }
+   scenes.Add(page);
    page.Host=Spawn(Setup(Host,"--document",Kit,Kit),msg=>{
     if(!scenes.Contains(page))return;
-    if(msg=="saved"){page.Sync=true;return;}
+    if(msg=="saved"){page.Sync=true;if(page.PendingRules!=null){page.SavedRules=page.PendingRules;page.PendingRules=null;if(page.Host==doc)Notify("Saved   /   "+Path.GetFileName(file));}return;}
     if(msg=="assets"){RefreshAssets();return;}
-    if(!msg.StartsWith("state\t")){Notify(msg);return;}
+    if(!msg.StartsWith("state\t")){page.PendingRules=null;Notify(msg);return;}
     page.Packet=msg;
     string data=msg.Split(new[]{'\t'},3)[2];
     if(page.Sync){page.Last=data;page.Sync=false;RefreshAssets();}
-    if(!playing||page.Host!=doc)page.Dirty=data!=page.Last;
+    if(!playing||page.Host!=doc)page.Dirty=data!=page.Last||ChangedRules(page);
     if(page.Host==doc){saved=page.Last;State(msg);}
    });
    doc=page.Host;
-   Cmd(create?"new":sample&&!File.Exists(file)?"sample":"open\t"+file);
-   if(create)Cmd("save\t"+file);
+   Cmd(create?"new":location!=null?"open_location\t"+file:sample&&!File.Exists(file)?"sample":"open\t"+file);
+   if(create){if(location!=null)SaveLocation(page);else Cmd("save\t"+file);}
   }else{
+   if(page.Rules!=null)location=page;
    doc=page.Host;saved=page.Last;
    if(page.Packet!=null)State(page.Packet);
   }
-  DrawTabs();Workspace(0);
+  DrawTabs();UpdateRun();Workspace(0);
  }
  void CloseScene(Page page){
   if(playing||page.Dirty&&MessageBox.Show("Discard changes in "+Path.GetFileName(page.File)+"?","ARQ Editor",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;
@@ -72,7 +78,7 @@ partial class Studio{
   string key=scenePath+"|"+String.Join("|",scenes.Select(p=>p.File+p.Dirty));
   if(tabsKey==key)return;tabsKey=key;tabs.Children.Clear();
   foreach(var p in scenes){
-   var tab=ActionIcon("PackedScene",Path.GetFileNameWithoutExtension(p.File)+(p.Dirty?" (*)":""),p.File,()=>ActivateScene(p.File,false));
+   var tab=ActionIcon(p.Rules!=null?"WorldEnvironment":"PackedScene",Path.GetFileNameWithoutExtension(p.File)+(p.Dirty?" (*)":""),p.File,()=>ActivateScene(p.File,false));
    var close=ActionIcon("Close","","Close scene",()=>CloseScene(p));
    tab.Background=close.Background=Color(p.Host==doc?panel:bg);
    tabs.Children.Add(Row(tab,close));

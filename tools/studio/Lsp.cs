@@ -32,7 +32,8 @@ partial class Studio{
  static readonly string Unavailable="rust-analyzer unavailable   /   rustup component add rust-analyzer or set ARQ_RUST_ANALYZER";
  void StartAnalyzer(){
   var binary=Environment.GetEnvironmentVariable("ARQ_RUST_ANALYZER");
-  if(String.IsNullOrEmpty(binary))binary=File.Exists(Kit+@"\rust-analyzer.exe")?Kit+@"\rust-analyzer.exe":"rust-analyzer.exe";
+  string sdk=File.Exists(Kit+@"\rust-analyzer.exe")?Kit:Engine+@"\target\editor-project-system";
+  if(String.IsNullOrEmpty(binary))binary=File.Exists(sdk+@"\rust-analyzer.exe")?sdk+@"\rust-analyzer.exe":"rust-analyzer.exe";
   var info=Setup(binary,"",project.Root,project.Work);
   var rust=Environment.GetEnvironmentVariable("RUSTUP_HOME")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".rustup");
   var bin=rust+@"\toolchains\stable-x86_64-pc-windows-msvc\bin";
@@ -41,7 +42,7 @@ partial class Studio{
   var manifest=Path.Combine(toolchain,@"lib\rustlib\multirust-channel-manifest.toml");
   if(!File.Exists(Path.Combine(src,@"core\src\lib.rs"))&&File.Exists(manifest)){
    var version=Regex.Match(File.ReadAllText(manifest),@"\[pkg\.rust-src\]\s+version\s*=\s*""(\d+\.\d+\.\d+)");
-   if(version.Success)src=Path.Combine(Kit,"rust-src-"+version.Groups[1].Value,@"rust-src\lib\rustlib\src\rust\library");
+   if(version.Success)src=Path.Combine(sdk,"rust-src-"+version.Groups[1].Value,@"rust-src\lib\rustlib\src\rust\library");
   }
   var cargo=new Dict{{"buildScripts",new{enable=true}},{"extraArgs",new[]{"--offline","--locked"}}};
   if(File.Exists(Path.Combine(src,@"core\src\lib.rs"))){

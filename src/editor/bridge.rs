@@ -31,6 +31,26 @@ fn execute(d: &mut Document, line: &str) -> Result {
             *d = Document::new(Scene::demo());
             return Ok(());
         }
+        "open_location" => {
+            let f = path()?;
+            crate::location::Template::read(f)?;
+            let raw = std::fs::read_to_string(f).map_err(|e| e.to_string())?;
+            *d = Document::new(Scene::parse(
+                raw.split_once('\n').ok_or("Missing scene")?.1,
+                false,
+            )?);
+            d.selected = 0;
+            return Ok(());
+        }
+        "save_location" if !d.playing() => {
+            let data = format!(
+                "{}\n{}",
+                p.get(2).ok_or("Missing placement rules")?,
+                s.encode(false)
+            );
+            crate::location::Template::parse(&data)?;
+            return Scene::write(path()?, &data);
+        }
         "open" => {
             *d = Document::new(Scene::load(path()?, false)?);
             return Ok(());
@@ -117,7 +137,12 @@ pub(super) fn service() {
         match execute(&mut d, &line) {
             Ok(()) => {
                 let k = d.selected;
-                if line.starts_with("save\t") || line.starts_with("open\t") || line == "sample" {
+                if line.starts_with("open_location\t")
+                    || line.starts_with("save_location\t")
+                    || line.starts_with("save\t")
+                    || line.starts_with("open\t")
+                    || line == "sample"
+                {
                     println!("saved");
                 } else if line.starts_with("prefab\t") {
                     println!("assets");
@@ -138,6 +163,8 @@ pub struct Studio {
     pub selected: u64,
     mode: usize,
     grid: bool,
+    radius: Option<f32>,
+    marker: Option<(Vec3, f32, bool)>,
     prev: Vec2,
     down: bool,
     drag: Option<(usize, usize, f32, Vec2, Vec2, bool)>,
@@ -166,6 +193,8 @@ impl Studio {
             selected: 0,
             mode: 0,
             grid: true,
+            radius: None,
+            marker: None,
             prev: Vec2::ZERO,
             down: false,
             drag: None,
@@ -189,13 +218,50 @@ impl Studio {
                 "tool" => self.mode = number::<usize>(&p, 1).unwrap_or(0).min(2),
                 "grid" => self.grid = p.get(1) == Some(&"1"),
                 "focus" => self.focus = true,
+                "bounds" => {
+                    self.radius = number::<f32>(&p, 1)
+                        .ok()
+                        .filter(|v| (1.0..=12.0).contains(v))
+                }
+                "marker" => {
+                    self.marker = (|| {
+                        let pos = Vec3::new(
+                            number(&p, 1).ok()?,
+                            number(&p, 2).ok()?,
+                            number(&p, 3).ok()?,
+                        );
+                        let r = number::<f32>(&p, 4).ok()?;
+                        (pos.is_finite() && (1.0..=12.0).contains(&r)).then_some((
+                            pos,
+                            r,
+                            p.get(5) == Some(&"1"),
+                        ))
+                    })();
+                }
+                "goto" => {
+                    if let Some(raw) = p.get(1) {
+                        let q: Vec<_> = raw
+                            .split(',')
+                            .filter_map(|s| s.parse::<f32>().ok().filter(|v| v.is_finite()))
+                            .collect();
+                        if q.len() == 5 {
+                            self.camera.eye = Vec3::new(q[0], q[1], q[2]);
+                            self.camera.pitch = q[3];
+                            self.camera.yaw = -q[4];
+                        }
+                    }
+                }
                 "home" => self.reset = true,
                 "fly" => self.camera.eye += self.camera.dir() * 2.,
                 "wheel" => {
                     self.camera.eye += self.camera.dir() * number::<f32>(&p, 1).unwrap_or(0.)
                 }
                 "spawn" => {
-                    let v = self.camera.eye + self.camera.dir() * 6.;
+                    let mut v = self.camera.eye + self.camera.dir() * 6.;
+                    if let Some(r) = self.radius {
+                        v.y = 0.;
+                        v = v.clamp_length_max((r - 2.).max(0.));
+                    }
                     println!("@create\t{}\t{}\t{}\t{}", p[1], v.x, v.y, v.z)
                 }
                 _ => {}
@@ -246,6 +312,32 @@ impl Studio {
                 }
             }
         };
+        if let Some((pos, radius, accepted)) = self.marker {
+            let col = if accepted {
+                [0.35, 1., 0.62, 1.]
+            } else {
+                [1., 0.39, 0.27, 1.]
+            };
+            let point = |i: usize| {
+                let a = i as f32 * std::f32::consts::TAU / 128.;
+                pos + Vec3::new(radius * a.sin(), 0.05, radius * a.cos())
+            };
+            for i in (0..128).step_by(2) {
+                l(c, point(i), point(i + 1), col);
+            }
+        }
+        if let Some(radius) = self.radius {
+            let point = |i: usize| {
+                let a = i as f32 * std::f32::consts::TAU / 96.;
+                Vec3::new(radius * a.sin(), 0.05, radius * a.cos())
+            };
+            for i in 0..96 {
+                l(c, point(i), point(i + 1), [0.35, 0.77, 1., 1.]);
+            }
+            for axis in [Vec3::X, Vec3::Z] {
+                l(c, -axis, axis, [1., 0.7, 0.3, 1.]);
+            }
+        }
         if self.grid {
             let y = if world { cam.eye.y.floor() - 3. } else { 0. };
             let base = Vec3::new(cam.eye.x.round(), y, cam.eye.z.round());

@@ -49,19 +49,23 @@ partial class Studio {
   var start=Setup(exe,world?site:"",Kit,Kit);
   start.EnvironmentVariables["ARQ_STUDIO_PARENT"]=surface.Handle.ToInt64().ToString();
   start.EnvironmentVariables["ARQ_STUDIO_KIT"]=Kit+@"\content";
-  start.EnvironmentVariables["ARQ_STUDIO_WORLD"]=current.Split('\x1e')[0];
+  if(placement){start.EnvironmentVariables["ARQ_LOCATION_SEED"]=placementSeed;start.EnvironmentVariables["ARQ_LOCATION_DRAFT"]=draft;start.EnvironmentVariables["ARQ_LOCATION_POSE"]=pose;}
+  start.EnvironmentVariables["ARQ_STUDIO_WORLD"]=placement?SurveyHeader:current.Split('\x1e')[0];
   if(world)start.EnvironmentVariables["ARQ_STUDIO_ASSETS"]=provider.Assets;
   Process child=null;
   child=Spawn(start,msg=>{
    if(preview!=child)return;
-   if(msg.StartsWith("@"))Cmd(msg.Substring(1));
+   if(msg.StartsWith("@")){if(!placement)Cmd(msg.Substring(1));}
    else if(msg.StartsWith("#camera ")){SampleFrames();camera.Text="XYZ   "+msg.Substring(8).Replace(" ","   ");load.Text="";}
    else if(msg.StartsWith("#materials ")){materials=msg.Substring(11).Split('\t');RefreshAssets();}
    else if(msg.StartsWith("#child")){load.Text=world?"Streaming world...":"";}
    else if(msg.Length>0&&!msg.StartsWith("#sky "))Log(msg);
   });
   preview=child;
-  Send(preview,"state\t"+selected+"\t"+current);
+  if(placement)Send(preview,marker);
+  if(location!=null&&!placement)Send(preview,"bounds\t"+location.Rules[7]);
+  if(placement)Send(preview,"state\t0\t"+SurveyHeader+"\x1e");
+  else Send(preview,"state\t"+selected+"\t"+current);
   Send(preview,"grid\t"+(grid?"1":"0"));Send(preview,"tool\t"+tool);
   Task.Run(()=>{child.WaitForExit();Post(()=>{if(preview==child){load.Text="Viewport stopped";Notify("Preview exited "+child.ExitCode+". See Console.");}});});
  }
@@ -82,7 +86,8 @@ partial class Studio {
   });});
  }
  void Run(){
-  if(playing||Alive(job))return;
+  if(playing||Alive(job)||survey!=null)return;
+  if(location!=null){if(placement)ReturnLocal();else Survey();return;}
   if(sample||project.Preview==""){playing=true;Cmd("play");UpdateRun();return;}
   if(!SaveAll())return;
   Build("build",project,false,()=>{
@@ -93,6 +98,7 @@ partial class Studio {
   });
  }
  void Stop(){
+  if(placement&&doc!=null){ReturnLocal();return;}
   var build=job;job=null;End(build);UpdateRun();
   if(!playing)return;playing=false;UpdateRun();
   if(game!=null){var g=game;game=null;if(Alive(g)){g.CloseMainWindow();Task.Run(()=>{if(!g.WaitForExit(3500))End(g);});}
@@ -111,6 +117,7 @@ partial class Studio {
   Notify("World provider   /   "+p.Name);if(header[5].StartsWith("1 "))StartPreview(true);
  }
  void AddWorld(){
+  if(location!=null){Notify("Location Prefabs use a local origin. Use Preview Placement to inspect the world.");return;}
   if(playing||sample)return;
   if(provider==null){MessageBox.Show("Select a trusted project with a compiled ARQ world adapter and its asset library. Assets stay in place.","World provider");Provider();}
   if(provider!=null){Cmd("world\t"+header[2]+"\t100\t1\t100\t3650\t0\t120\t104\t0");Workspace(0);}

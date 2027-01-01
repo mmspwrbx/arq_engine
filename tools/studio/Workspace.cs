@@ -22,7 +22,7 @@ partial class Studio{
   root=new DockPanel{Background=Color(bg),Margin=new Thickness(6,1,6,0)};Content=root;Zoom(scale);
   tabsKey=null;materials=new string[0];activeWorkspace=0;
   var file=Menu();
-  if(!sample){MenuItem(file,"New Scene          Ctrl+N",()=>PickScene(true));MenuItem(file,"Open Scene       Ctrl+O",()=>PickScene(false));}
+  if(!sample){MenuItem(file,"New Location Prefab...",()=>PickLocation(true));MenuItem(file,"Open Location Prefab...",()=>PickLocation(false));MenuItem(file,"New Scene          Ctrl+N",()=>PickScene(true));MenuItem(file,"Open Scene       Ctrl+O",()=>PickScene(false));}
   MenuItem(file,"Save Scene         Ctrl+S",SaveScene);MenuItem(file,"Quit",Close);
   var edit=Menu();MenuItem(edit,"Undo    Ctrl+Z",()=>{if(activeWorkspace==2&&active!=null)active.Box.Undo();else Cmd("undo");});MenuItem(edit,"Redo    Ctrl+Y",()=>{if(activeWorkspace==2&&active!=null)active.Box.Redo();else Cmd("redo");});MenuItem(edit,"Duplicate     Ctrl+D",()=>Cmd("duplicate"));MenuItem(edit,"Delete",()=>Cmd("delete"));
   var view=Menu();MenuItem(view,"Default theme",()=>Theme(false));MenuItem(view,"Gray theme",()=>Theme(true));

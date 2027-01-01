@@ -64,6 +64,7 @@ struct Part {
     extent: Vec3,
 }
 struct Chunk {
+    site: Option<crate::location::Site>,
     key: Key,
     grid: Vec<Vec4>,
     poses: Vec<Pose>,
@@ -140,6 +141,11 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     let begin = Instant::now();
     let Key(band, x0, z0) = key;
     let near = band == 0;
+    let site = if near {
+        crate::location::tile(w, [x0, z0])
+    } else {
+        None
+    };
     let origin = Vec2::new(x0 as f32, z0 as f32);
     let step = key.step() as f32;
     let mut grid = vec![Vec4::ZERO; CELLS * if near { NEAR_LAYERS } else { 3 }];
@@ -219,7 +225,9 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
             let p = v.pos;
             #[cfg(feature = "editor")]
             if let Some(&[_, density, _, _]) = crate::editor::PROFILE.get() {
-                if item < 10 && hash((p.x * 32.) as i32, w.seed, (p.z * 32.) as i32) % 100 >= density as u32 {
+                if item < 10
+                    && hash((p.x * 32.) as i32, w.seed, (p.z * 32.) as i32) % 100 >= density as u32
+                {
                     continue;
                 }
             }
@@ -554,7 +562,19 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
         (hi - lo) * 0.5 + if near { 38. } else { 65. },
         half + 10.,
     );
-    for (m, group) in groups.into_iter().enumerate() {
+    for (m, mut group) in groups.into_iter().enumerate() {
+        // Cull only after scatter, keeping all subsequent draws of the RNG intact.
+        if let Some(s) = site {
+            let margin = match m {
+                1 | 31 | 32 => 2.8,
+                2..=29 => 2.,
+                33..=40 => 0.5,
+                _ => -1.,
+            };
+            if margin >= 0. {
+                group.retain(|v| !s.clears(Vec3::new(v[3], v[7], v[11]), margin));
+            }
+        }
         if group.is_empty() {
             continue;
         }
@@ -606,6 +626,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
         }
     }
     Chunk {
+        site,
         key,
         grid,
         parts,
@@ -614,6 +635,7 @@ fn build<Bm: Biome>(w: &World<Bm>, key: Key) -> Chunk {
     }
 }
 struct Resident {
+    site: Option<crate::location::Site>,
     slot: usize,
     batches: Vec<Draw>,
 }
@@ -649,6 +671,9 @@ fn start(slot: usize) -> usize {
     pos
 }
 impl Stream {
+    pub(super) fn sites(&self) -> impl Iterator<Item = crate::location::Site> + '_ {
+        self.live.values().filter_map(|v| v.site)
+    }
     pub fn new<Bm: Biome>(seed: i32) -> Self {
         let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (tx, jobs) = mpsc::sync_channel::<(u64, i32, Key)>(12);
@@ -736,7 +761,9 @@ impl Stream {
             let mut order = Vec::with_capacity(COUNT);
             for (level, side, reach) in [(0u8, 32, 165.), (1, 256, 968.), (2, 512, 3650.)] {
                 #[cfg(feature = "editor")]
-                let reach = crate::editor::PROFILE.get().map_or(reach, |p| f32::min(reach, p[2] as f32));
+                let reach = crate::editor::PROFILE
+                    .get()
+                    .map_or(reach, |p| f32::min(reach, p[2] as f32));
                 let n = (reach / side as f32) as i32 + 1;
                 let x = (p.x / side as f32).floor() as i32;
                 let z = (p.y / side as f32).floor() as i32;
@@ -949,7 +976,14 @@ impl Stream {
                     .dst_offset((base * 64) as u64)
                     .size((poses.len() * 64) as u64),
             );
-            self.live.insert(k, Resident { slot, batches });
+            self.live.insert(
+                k,
+                Resident {
+                    site: chunk.site,
+                    slot,
+                    batches,
+                },
+            );
             self.dirty = true;
             self.uploads += 1;
         }
@@ -1014,6 +1048,62 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guarded_sites_are_owned_once_in_reverse_tile_order() {
+        use crate::location::{Catalog, Template};
+        struct Patch;
+        impl Biome for Patch {
+            const NOISE: [f32; 4] = Plain::NOISE;
+            fn new(_: i32) -> Self {
+                Self
+            }
+            fn climate(_: &World<Self>, _: f32, _: f32) -> Vec3 {
+                Vec3::ZERO
+            }
+            fn finish_surface(_: &World<Self>, _: f32, _: f32, _: f32) -> f32 {
+                7.
+            }
+            fn locations() -> Option<&'static Catalog> {
+                static CAT: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+                Some(CAT.get_or_init(||{
+                    let mut c=Catalog::default();
+                    c.insert(Template::parse("ARQ-LOCATION 1 98 15 0 50 15 5 0 48 100 64 15 0.4 all\nARQ-SCENE\t2\t0\t100\t2\t0 100 3650 0 120 104 0\n1\t0\tTest\tProp\tCrate\t0 0 0\t0 0 0\t1 1 1\t-\t-\n").unwrap()).unwrap();
+                    c
+                }))
+            }
+        }
+        let world = World::<Patch>::new(17);
+        let cat = Patch::locations().unwrap();
+        let site = (-4..=4).find_map(|x| cat.probe(&world, x, 0).site).unwrap();
+        let mut keys = vec![];
+        for i in 0..4 {
+            for j in 0..4 {
+                keys.push(Key(0, site.id.x * 128 + i * 32, j * 32));
+            }
+        }
+        for _ in 0..2 {
+            keys.reverse();
+            let world = World::<Patch>::new(17);
+            let mut found = vec![];
+            for &k in &keys {
+                let chunk = build(&world, k);
+                if let Some(s) = chunk.site {
+                    found.push(s);
+                    for part in chunk
+                        .parts
+                        .iter()
+                        .filter(|part| matches!(part.model, 1 | 31 | 32))
+                    {
+                        for m in &chunk.poses[part.start as usize..(part.start + part.n) as usize] {
+                            assert!(!site.clears(Vec3::new(m[3], m[7], m[11]), 2.8));
+                        }
+                    }
+                }
+            }
+            assert_eq!(found, vec![site]);
+        }
+        assert!(build(&world, Key(1, 0, 0)).site.is_none());
+    }
     struct Plain;
     impl Biome for Plain {
         const NOISE: [f32; 4] = [0.016, 0.008, 0.05, 0.09];
@@ -1188,6 +1278,7 @@ mod tests {
         s.live.insert(
             old,
             Resident {
+                site: None,
                 slot,
                 batches: vec![],
             },
@@ -1209,6 +1300,7 @@ mod tests {
         s.live.insert(
             k,
             Resident {
+                site: None,
                 slot,
                 batches: vec![],
             },
