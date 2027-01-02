@@ -301,41 +301,88 @@ impl Canvas {
         if self.count == 0 {
             return;
         }
-        let (w, h) = (im.extent.width, im.extent.height);
-        let (d, c) = (&g.d, g.c);
-        g.barrier(
-            im,
-            L::TRANSFER_SRC_OPTIMAL,
-            L::COLOR_ATTACHMENT_OPTIMAL,
-            0,
-            1,
-        );
-        let att = vk::RenderingAttachmentInfo::default()
-            .image_view(im.view)
-            .image_layout(L::COLOR_ATTACHMENT_OPTIMAL)
-            .load_op(vk::AttachmentLoadOp::LOAD)
-            .store_op(vk::AttachmentStoreOp::STORE);
-        d.cmd_begin_rendering(
-            c,
-            &vk::RenderingInfo::default()
-                .render_area(rect(w, h))
-                .layer_count(1)
-                .color_attachments(&[att]),
-        );
-        self.pass.record(g, vk::PipelineBindPoint::GRAPHICS);
-        d.cmd_set_viewport(c, 0, &[viewport(0., 0., w as f32, h as f32)]);
-        d.cmd_set_scissor(c, 0, &[rect(w, h)]);
-        d.cmd_draw(c, 6, self.count as u32, 0, 0);
-        d.cmd_end_rendering(c);
-        g.barrier(
-            im,
-            L::COLOR_ATTACHMENT_OPTIMAL,
-            L::TRANSFER_SRC_OPTIMAL,
-            0,
-            1,
-        );
+        draw_layer(&self.pass, self.count as u32, g, im);
     }
     pub unsafe fn release(self, d: &Device) {
         self.pass.release(d)
     }
+}
+
+// One frozen background only while the title reel is needed. The UI is always
+// composited afterwards so text and pointer feedback never ghost between shots.
+pub(super) struct Dissolve {
+    pub image: Image,
+    pass: Pass,
+    quad: *mut Quad,
+}
+impl Dissolve {
+    pub unsafe fn new(g: &mut Gpu, dir: &std::path::Path) -> Self {
+        let image = g.image(
+            1920,
+            1080,
+            F::R8G8B8A8_UNORM,
+            I::TRANSFER_DST | I::SAMPLED,
+            1,
+            1,
+        );
+
+        let pass = Pass::new(&g.d, Some(dir));
+        let b = g.buffer(std::mem::size_of::<Quad>() as u64, B::STORAGE_BUFFER, true);
+        pass.bind(&g.d, image, None, Some(b));
+        Self {
+            image,
+            pass,
+            quad: g.map(b).cast(),
+        }
+    }
+    pub unsafe fn blend(&self, g: &Gpu, target: Image, alpha: f32, elapsed: f32) {
+        let margin = 0.052 * (1. - (-elapsed * 0.34).exp());
+        let span = 1. - 2. * margin;
+        let tint = [1., 1., 1., alpha];
+        self.quad.write(Quad {
+            rect: [0., 0., 1., 1.],
+            uv: [margin * 1.35, margin, span, span],
+            left: tint,
+            right: tint,
+        });
+        draw_layer(&self.pass, 1, g, target);
+    }
+    pub unsafe fn release(self, d: &Device) {
+        self.pass.release(d)
+    }
+}
+unsafe fn draw_layer(pass: &Pass, count: u32, g: &Gpu, im: Image) {
+    let (w, h) = (im.extent.width, im.extent.height);
+    let (d, c) = (&g.d, g.c);
+    g.barrier(
+        im,
+        L::TRANSFER_SRC_OPTIMAL,
+        L::COLOR_ATTACHMENT_OPTIMAL,
+        0,
+        1,
+    );
+    let att = vk::RenderingAttachmentInfo::default()
+        .image_view(im.view)
+        .image_layout(L::COLOR_ATTACHMENT_OPTIMAL)
+        .load_op(vk::AttachmentLoadOp::LOAD)
+        .store_op(vk::AttachmentStoreOp::STORE);
+    d.cmd_begin_rendering(
+        c,
+        &vk::RenderingInfo::default()
+            .render_area(rect(w, h))
+            .layer_count(1)
+            .color_attachments(&[att]),
+    );
+    pass.record(g, vk::PipelineBindPoint::GRAPHICS);
+    d.cmd_set_viewport(c, 0, &[viewport(0., 0., w as f32, h as f32)]);
+    d.cmd_set_scissor(c, 0, &[rect(w, h)]);
+    d.cmd_draw(c, 6, count, 0, 0);
+    d.cmd_end_rendering(c);
+    g.barrier(
+        im,
+        L::COLOR_ATTACHMENT_OPTIMAL,
+        L::TRANSFER_SRC_OPTIMAL,
+        0,
+        1,
+    );
 }

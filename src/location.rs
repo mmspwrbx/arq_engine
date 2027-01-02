@@ -444,6 +444,9 @@ impl Catalog {
             return Ok(());
         }
         let data = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        self.apply_snapshot(&data)
+    }
+    pub fn apply_snapshot(&self, data: &str) -> Result<()> {
         let mut lines = data.lines();
         if lines.next() != Some("ARQ-SITE-STATE 1") {
             return Err("Unknown state file".into());
@@ -469,17 +472,24 @@ impl Catalog {
         *self.state.write().unwrap() = map;
         Ok(())
     }
-    pub fn flush(&self, path: &Path) -> Result<()> {
+    pub fn snapshot(&self) -> String {
+        Self::encode_state(&self.state.read().unwrap())
+    }
+    fn encode_state(map: &BTreeMap<ObjectId, u64>) -> String {
         use std::fmt::Write;
+        let mut text = "ARQ-SITE-STATE 1\n".to_string();
+        for (ObjectId(s, k), v) in map.iter() {
+            writeln!(text, "{} {} {} {} {k} {v}", s.template, s.seed, s.x, s.z).unwrap();
+        }
+        text
+    }
+    pub fn flush(&self, path: &Path) -> Result<()> {
         use std::sync::atomic::Ordering;
         let map = self.state.read().unwrap();
         if !self.dirty.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut text = "ARQ-SITE-STATE 1\n".to_string();
-        for (ObjectId(s, k), v) in map.iter() {
-            writeln!(text, "{} {} {} {} {k} {v}", s.template, s.seed, s.x, s.z).unwrap();
-        }
+        let text = Self::encode_state(&map);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?
         }

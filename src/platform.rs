@@ -118,7 +118,6 @@ static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0
 pub fn wheel() -> f32 {
     WHEEL.swap(0, std::sync::atomic::Ordering::Relaxed) as f32 / 120.
 }
-#[cfg(feature = "editor")]
 pub unsafe fn editor_input() -> Option<String> {
     extern "system" {
         fn TranslateMessage(msg: *const Msg) -> i32;

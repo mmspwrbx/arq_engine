@@ -154,6 +154,7 @@ pub struct Debug {
     prompt_alpha: f32,
     prompt: ([f32; 2], f32, &'static str, &'static str),
     pub replay: Option<i32>,
+    pub world_replay: Option<i32>,
     pub tour: Option<i32>,
     pub focus_m: u32,
     pub focus_strength: u32,
@@ -161,7 +162,7 @@ pub struct Debug {
     pub transition: bool,
     pub panel: bool,
     pub menu: Menu,
-    input: Widgets,
+    pub(super) input: Widgets,
     pub visible: bool,
     pub markers: Vec<[f32; 3]>,
     tab: usize,
@@ -171,7 +172,7 @@ pub struct Debug {
     cpu: f32,
     gpu: f32,
     dc: i32,
-    fields: [String; 3],
+    pub(super) fields: [String; 3],
     groups: [u32; 4],
     message: String,
 }
@@ -218,6 +219,7 @@ impl Debug {
             transition: false,
             panel: has("debug"),
             replay: None,
+            world_replay: None,
             tour: None,
             focus_m: 0,
             focus_strength: 100,
@@ -431,6 +433,94 @@ impl Debug {
             w.begin(h, dt)
         } else {
             w.dt = 1.
+        }
+        if let Some(f) = self.world_replay {
+            w.keys.clear();
+            w.dt = 1. / 15.;
+            self.menu.worlds.input.clear();
+            let point = match f {
+                // Second run: resume the last world, load a named slot and
+                // create another independent world with that same seed.
+                310 => {
+                    assert_eq!(s.seed, 98765);
+                    Some((145., 337.))
+                }
+                348 | 408 => {
+                    w.keys.push(27);
+                    None
+                }
+                352 | 412 => Some((140., 453.)),
+                370 => Some((145., 449.)),
+                390 => Some((138., 318.)),
+                398 => {
+                    assert_eq!(self.menu.worlds.active.as_ref().unwrap().name, "У камня");
+                    None
+                }
+                435 => Some((145., 393.)),
+                440 => {
+                    self.menu.worlds.input = "Остров".into();
+                    None
+                }
+                442 => {
+                    w.keys.push(9);
+                    None
+                }
+                444 => {
+                    self.menu.worlds.input = "98765".into();
+                    None
+                }
+                450 => {
+                    w.keys.push(13);
+                    None
+                }
+                534 => {
+                    assert_eq!(self.menu.worlds.active.as_ref().unwrap().world, "Остров");
+                    None
+                }
+                66 => Some((155., 367.)),
+                68 => {
+                    self.menu.worlds.input = "Тихая долина".into();
+                    None
+                }
+                70 => {
+                    w.keys.push(9);
+                    None
+                }
+                72 => {
+                    self.menu.worlds.input = "98765".into();
+                    None
+                }
+                89 | 178 => {
+                    w.keys.push(13);
+                    None
+                }
+                152 => {
+                    w.keys.push(27);
+                    None
+                }
+                156 => Some((148., 341.)),
+                159 => {
+                    self.menu.worlds.input = "У камня".into();
+                    None
+                }
+                187 => Some((136., 453.)),
+                205 => Some((136., 337.)),
+                235 => {
+                    assert!(self.menu.page == Page::Play && s.seed == 98765);
+                    assert!(self
+                        .menu
+                        .worlds
+                        .slots
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a.name == "У камня"));
+                    None
+                }
+                _ => None,
+            };
+            w.click = point.is_some();
+            (w.x, w.y) = point.unwrap_or((0., 0.));
         }
         // Deterministic offscreen input for the F5 regression reel (16:9).
         if let Some(f) = self.tour {
@@ -1305,6 +1395,15 @@ impl Debug {
         }
         c.shift = 0.;
         c.alpha = 1.;
+        if self.menu.worlds.slots.is_some() {
+            if let Some(seed) = new_seed.take() {
+                self.menu.worlds.request = Some(world_menu::Request::Open(crate::SaveSlot {
+                    seed,
+                    world: format!("Мир {seed}"),
+                    ..Default::default()
+                }));
+            }
+        }
         if let Some(seed) = new_seed {
             *world = world::World::new(seed);
             s.reset(seed);
@@ -1382,7 +1481,7 @@ impl Debug {
             }
             self.monitor(c, s, *pos, sky, bytes, sz, cfg)
         }
-        if self.transition || failed {
+        if (self.transition && !self.menu.worlds.empty()) || failed {
             let t = if self.transition {
                 "Загрузка мира…"
             } else {

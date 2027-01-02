@@ -30,6 +30,8 @@ mod fsr_trace;
 mod menu;
 #[path = "photo.rs"]
 mod photo;
+#[path = "world_menu.rs"]
+mod world_menu;
 #[path = "pass.rs"]
 mod pass;
 #[path = "widgets.rs"]
@@ -764,9 +766,12 @@ pub unsafe fn run<G: Project>(config: Launch) {
         && args
             .iter()
             .all(|a| matches!(a.as_str(), "menu" | "ui_test"));
-    let photo_test = args.iter().any(|a| a == "photo_test")
-        && std::env::var_os("ARQ_TEST_OUTPUT").is_some();
-    let smoke = ui_test || photo_test || args.iter().any(|a| a == "smoke");
+    let photo_test =
+        args.iter().any(|a| a == "photo_test") && std::env::var_os("ARQ_TEST_OUTPUT").is_some();
+    let world_test = args.iter().any(|a| a == "world_test")
+        && std::env::var_os("ARQ_TEST_OUTPUT").is_some()
+        && std::env::var_os("ARQ_TEST_OUTPUT") == std::env::var_os("LOCALAPPDATA");
+    let smoke = ui_test || photo_test || world_test || args.iter().any(|a| a == "smoke");
     let manual = !present
         && !args
             .iter()
@@ -788,8 +793,35 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let grade = r.u() as usize;
     let _ = r.v();
     let _ = r.v();
-    #[cfg(feature="editor")]
-    let dock=editor::bridge::parent();
+    #[cfg(feature = "editor")]
+    let dock = editor::bridge::parent();
+    let mut save_slots = (manual
+        && (!smoke || world_test)
+        && !args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "flightcam"
+                    | "play"
+                    | "debug"
+                    | "pause"
+                    | "settings"
+                    | "travel_test"
+                    | "resize_test"
+            )
+        }))
+    .then(G::saves)
+    .flatten();
+    let current = save_slots.as_mut().and_then(|list| {
+        while let Some(slot) = list.first() {
+            if G::select_world(slot).is_ok() {
+                break;
+            }
+            list.remove(0);
+        }
+        list.first().cloned()
+    });
+    let seed = current.as_ref().map_or(seed, |slot| slot.seed);
+    let resume_test = world_test && current.is_some();
     let mut terrain = world::World::<G>::new(seed);
     let (mut home, mut ori) = G::start(&terrain, tag);
     if let Some(site) = param("site=").filter(|i| (0.0..G::SITES as f64).contains(i)) {
@@ -808,7 +840,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let approach = args.iter().any(|s| s == "approach");
     let mut stream = stream::Stream::new::<G>(seed);
     let directory = output.join(tag);
-    if !manual || ui_test || photo_test {
+    if !manual || ui_test || photo_test || world_test {
         fs::create_dir_all(&directory).unwrap()
     }
     let _reference_sun = r.v();
@@ -1184,13 +1216,21 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let camera = g.buffer(crate::lighting::CAM_BYTES, B::UNIFORM_BUFFER, true);
     let cam_ptr = g.map(camera).cast::<f32>();
     let capture = !manual && args.iter().any(|a| a == "capture");
-    let read = if shot || capture || ui_test || photo_test || args.iter().any(|s| s == "movie") {
+    let read = if shot
+        || capture
+        || ui_test
+        || photo_test
+        || world_test
+        || args.iter().any(|s| s == "movie")
+    {
         g.buffer((display.0 * display.1 * 4) as u64, B::TRANSFER_DST, true)
     } else {
         vk::Buffer::null()
     };
     let scripted = args.iter().any(|a| a == "game");
-    let mut playable = (scripted || photo_test
+    let mut playable = (scripted
+        || photo_test
+        || world_test
         || ui_test && std::env::var_os("ARQ_TEST_OUTPUT").is_some()
         || manual
             && !smoke
@@ -1837,6 +1877,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
         }
         limits.insert(b.v, ((min + max) * 0.5, (max - min).length() * 0.5));
     }
+    let mut supports = Vec::new();
     if let Some(ctrl) = playable.as_mut() {
         for (index, b) in draws.iter().enumerate() {
             if !G::is_support(index) {
@@ -1850,6 +1891,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 }));
             }
             ctrl.support(index, &mesh);
+            if save_slots.is_some() {
+                supports.push((index, mesh));
+            }
         }
     }
     let st = g
@@ -1928,6 +1972,15 @@ pub unsafe fn run<G: Project>(config: Launch) {
         .unwrap_or(0)
         .clamp(0, 7);
     let mut ui = debug::Debug::new(&args, manual, settings, seed, pos);
+    ui.menu.worlds.slots = save_slots;
+    ui.menu.worlds.active = current;
+    let mut dissolve = ui
+        .menu
+        .worlds
+        .empty()
+        .then(|| canvas::Dissolve::new(&mut g, &shader_dir));
+    let (mut shot_index, mut shot_time, mut next_shot) = (0usize, 0f32, false);
+    let mut dissolve_time = 0.;
     if ui_test {
         ui.menu.page = menu::Page::Home
     }
@@ -1942,7 +1995,15 @@ pub unsafe fn run<G: Project>(config: Launch) {
     }
     // Prepare the actual title view before filling the initial resident pages.
     let mut was_title = manual && ui.menu.title();
-    if was_title {
+    if was_title && ui.menu.worlds.empty() {
+        // This preview has no clock or weather state to resume.
+        sky_state.day = 104. + 10.5 / 24.;
+        sky_state.rate = 0.;
+        sky_state.cycle.auto = false;
+        sky_state.weather = 0;
+        sky_state.sample_frame(0., true, false);
+        (pos, ang) = G::title_flight(&terrain, 0, 0.);
+    } else if was_title {
         if let Some(ctrl) = playable.as_mut() {
             ctrl.title_view(&mut sky_state, &mut pos, &mut ang, &mut actor_frame);
             if actor_frame.active {
@@ -2178,10 +2239,20 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 _ => {}
             }
         }
-        if manual && !platform::pump() {
-            break;
+        if manual {
+            if ui.menu.worlds.modal() {
+                let Some(text) = platform::editor_input() else {
+                    break;
+                };
+                ui.menu.worlds.input = text;
+            } else if !platform::pump() {
+                break;
+            }
         }
         if let Some(c) = canvas.as_mut() {
+            if world_test {
+                ui.world_replay = Some(if resume_test { frame + 300 } else { frame });
+            }
             if photo_test {
                 ui.photo.replay = Some(frame);
             }
@@ -2293,6 +2364,75 @@ pub unsafe fn run<G: Project>(config: Launch) {
             ) {
                 break;
             }
+            if let Some(request) = ui.menu.worlds.request.take() {
+                use world_menu::Request;
+                match request {
+                    Request::Save(label) => {
+                        let result = playable.as_mut().unwrap().save_named(&sky_state, &label);
+                        match result {
+                            Ok(()) => {
+                                ui.menu.worlds.close();
+                                ui.menu.worlds.message = format!("Сохранено  ·  {label}");
+                                ui.menu.worlds.slots = G::saves();
+                                ui.input.reset();
+                            }
+                            Err(e) => ui.menu.worlds.message = e,
+                        }
+                    }
+                    Request::Home => {
+                        playable.as_ref().unwrap().save_game(&sky_state);
+                        ui.menu.worlds.slots = G::saves();
+                    }
+                    Request::Open(slot) => {
+                        if let Err(e) = G::select_world(&slot) {
+                            ui.menu.worlds.message = e;
+                        } else {
+                            if let Some(layer) = dissolve.take() {
+                                g.free_image(layer.image);
+                                layer.release(&d);
+                            }
+                            let id = slot.seed;
+                            stream.reset(id);
+                            // Recreate workers even for equal seeds: the pinned preset can differ.
+                            stream = stream::Stream::new::<G>(id);
+                            terrain = world::World::new(id);
+                            (home, ori) = G::start(&terrain, tag);
+                            (pos, ang) = (home, ori);
+                            sky_state = sky::Sky::new(G::ENVIRONMENT);
+                            sky_state.weather_fx.profiles = G::WEATHER;
+                            sky_state.cycle.rebuild(
+                                id,
+                                G::climate_config(),
+                                G::ENVIRONMENT.temperature,
+                            );
+                            sky_state.cycle.auto = true;
+                            sky_state.dof = settings[7] != 0;
+                            sky_state.aa = settings[6] != 0;
+                            air = crate::breeze::Air::new(id, pos);
+                            actor_frame = Default::default();
+                            previous_actor = None;
+                            playable = G::actor(&content, id, &args);
+                            let ctrl = playable.as_mut().unwrap();
+                            for (index, mesh) in &supports {
+                                ctrl.support(*index, mesh);
+                            }
+                            ctrl.title_view(&mut sky_state, &mut pos, &mut ang, &mut actor_frame);
+                            if actor_frame.active {
+                                skin.as_ref().unwrap().upload(&actor_frame);
+                            }
+                            ui.menu.worlds.active = Some(slot);
+                            ui.panel = false;
+                            ui.detached = None;
+                            ui.relocate = false;
+                            ui.menu.worlds.close();
+                            ui.menu.change(&mut ui.input, menu::Page::Play);
+                            ui.fields[0] = id.to_string();
+                            ui.transition = true;
+                            ui.photo.reset_history = true;
+                        }
+                    }
+                }
+            }
             // F5 takes focus before the actor update below. Keep the last gameplay
             // measurement when browsing tabs instead of profiling zero-dt poses.
             if let Some(cmd) = ui.ecs_command.take() {
@@ -2357,11 +2497,21 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 assert!(boot.elapsed().as_secs() < 90, "stream transition timeout");
             }
             if smoke {
-                if frame >= if ui_test { 180 } else if photo_test { 132 } else { 8 } {
+                if frame
+                    >= if ui_test {
+                        180
+                    } else if photo_test {
+                        132
+                    } else if world_test {
+                        240
+                    } else {
+                        8
+                    }
+                {
                     println!("{frame} frames presented");
                     break;
                 }
-                if !photo_test {
+                if !photo_test && !world_test {
                     ang.y += 0.02;
                     pos.z -= 0.02;
                 }
@@ -2528,6 +2678,23 @@ pub unsafe fn run<G: Project>(config: Launch) {
             }
         }
         let in_title = manual && ui.menu.title();
+        let touring = in_title && ui.menu.worlds.empty();
+        let mut capture_background = false;
+        if touring {
+            if next_shot {
+                shot_index += 1;
+                dissolve_time = 0.;
+                shot_time = 0.;
+                next_shot = false;
+                ui.transition = true;
+                ui.photo.reset_history = true;
+            }
+            if !ui.transition {
+                shot_time += if world_test { 0.96 } else { dt };
+                capture_background = shot_time >= 12.;
+            }
+            (pos, ang) = G::title_flight(&terrain, shot_index, shot_time);
+        }
         let entering_title = in_title && !was_title;
         was_title = in_title;
         let had_actor = previous_actor.is_some();
@@ -2549,7 +2716,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             let active = focus || ui.menu.paused() || ui.panel || ui.transition;
             if in_title || ui.detached.is_some() || ui.photo.active() {
                 // Hold the pose without gameplay input, saves or warps.
-                if entering_title {
+                if entering_title && !touring {
                     ctrl.title_view(&mut sky_state, &mut pos, &mut ang, &mut actor_frame);
                     if actor_frame.active {
                         skin.as_ref().unwrap().upload(&actor_frame);
@@ -3738,6 +3905,25 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 1,
             );
         }
+        if touring {
+            let layer = dissolve.as_ref().unwrap();
+            if capture_background {
+                g.barrier(layer.image, L::UNDEFINED, L::TRANSFER_DST_OPTIMAL, 0, 1);
+                blit(target, 0, layer.image, 0);
+                g.barrier(
+                    layer.image,
+                    L::TRANSFER_DST_OPTIMAL,
+                    L::SHADER_READ_ONLY_OPTIMAL,
+                    0,
+                    1,
+                );
+                next_shot = true;
+            } else if shot_index > 0 && shot_time < 1.8 {
+                let u = shot_time / 1.8;
+                dissolve_time += dt;
+                layer.blend(&g, target, 1. - u * u * (3. - 2. * u), dissolve_time);
+            }
+        }
         if let Some(buffer) = photo_read {
             // Capture the final display image without compositing HUD or guides.
             assert_eq!(display, (target.extent.width, target.extent.height));
@@ -3754,6 +3940,11 @@ pub unsafe fn run<G: Project>(config: Launch) {
         if let Some(host)=&studio{host.canvas.draw(&g,target)}
         stamp(4);
         let take = sequence && frame >= 0
+            || world_test
+                && matches!(
+                    frame,
+                    7 | 14 | 23 | 33 | 45 | 59 | 85 | 145 | 170 | 201 | 228
+                )
             || photo_test && matches!(frame, 16 | 29 | 55 | 76 | 81 | 102 | 129)
             || ui_test && matches!(frame, 28 | 62 | 80 | 88 | 137 | 166 | 178)
             || capture
@@ -3996,7 +4187,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
         if manual && ui.transition {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        frame += 1;
+        if !world_test || !ui.transition {
+            frame += 1;
+        }
         if !manual && frame >= total {
             if budget {
                 let mut usage = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
@@ -4040,7 +4233,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     }
     ui.photo.restore(&mut sky_state, &mut pos, &mut ang);
     ui.photo.complete();
-    if let Some(ctrl) = playable.as_ref() {
+    if let Some(ctrl) = playable.as_ref().filter(|_| !ui.menu.worlds.empty()) {
         ctrl.save_game(&sky_state);
     }
     if let Some(mut enc) = encoder {
@@ -4053,8 +4246,15 @@ pub unsafe fn run<G: Project>(config: Launch) {
     if let Some(lab) = lab {
         lab.release(&d);
     }
-    if let Some(pass)=meshes{pass.release(&d);}
-    if let Some(pass)=locations{pass.release(&d);}
+    if let Some(pass) = meshes {
+        pass.release(&d);
+    }
+    if let Some(pass) = locations {
+        pass.release(&d);
+    }
+    if let Some(layer) = dissolve {
+        layer.release(&d);
+    }
     if let Some(c) = canvas {
         d.device_wait_idle().unwrap();
         c.release(&d)

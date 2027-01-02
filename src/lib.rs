@@ -22,6 +22,14 @@ pub use glam::{Vec2, Vec3, Vec4};
 pub use render::{adapter, run};
 use std::path::PathBuf;
 use world::{Biome, World};
+/// Stable client-owned save key. Names are display text, never filesystem paths.
+#[derive(Clone, Debug, Default)]
+pub struct SaveSlot {
+    pub key: String,
+    pub world: String,
+    pub name: String,
+    pub seed: i32,
+}
 /// Per-project hooks. Methods must not depend on frame order or worker identity.
 pub trait Project: Biome {
     #[cfg(feature = "editor")]
@@ -36,6 +44,20 @@ pub trait Project: Biome {
         _args: &[String],
     ) -> Option<Box<dyn motion::Actor>> {
         None
+    }
+    /// None keeps projects without persistent gameplay on the simple menu.
+    fn saves() -> Option<Vec<SaveSlot>> {
+        None
+    }
+    fn select_world(_slot: &SaveSlot) -> Result<(), String> {
+        Ok(())
+    }
+    fn title_flight(w: &World<Self>, shot: usize, t: f32) -> (Vec3, Vec3) {
+        Self::flight(
+            (shot as i32 * 900) + (t * 60.) as i32,
+            w,
+            Self::start(w, "forest").0,
+        )
     }
     const LIGHTING: lighting::Style = lighting::Style::CLASSIC;
     /// Wood implements fragment specialization 32 for depth-only coverage.

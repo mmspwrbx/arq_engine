@@ -103,6 +103,9 @@ pub trait Actor {
     fn title_camera(&mut self, _dt: f32, _feet: Vec3, _pos: &mut Vec3, _angles: &mut Vec3) {}
     fn relocate(&mut self, _angles: Vec3) {}
     fn save_game(&self, _sky: &Sky) {}
+    fn save_named(&mut self, _sky: &Sky, _name: &str) -> Result<(), String> {
+        Err("Сохранение недоступно".into())
+    }
     fn support(&mut self, _index: usize, _triangles: &[[Vec3; 3]]) {}
     fn update(
         &mut self,

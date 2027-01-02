@@ -47,6 +47,7 @@ pub enum Page {
     Settings,
 }
 pub struct Menu {
+    pub(super) worlds: world_menu::Worlds,
     pub page: Page,
     pub tab: usize,
     back: Page,
@@ -60,6 +61,7 @@ impl Menu {
     pub fn new(page: Page, s: Config) -> Self {
         Self {
             page,
+            worlds: Default::default(),
             back: Page::Home,
             tab: 0,
             draft: s,
@@ -154,6 +156,10 @@ impl Menu {
             }
             return false;
         }
+        if !settings && self.worlds.modal() {
+            self.worlds.paint(c, w);
+            return false;
+        }
         if !settings {
             let paused = self.page == Page::Pause;
             if paused {
@@ -162,48 +168,70 @@ impl Menu {
             } else {
                 c.logo(68., 79., 430.)
             }
-            let labels: &[&str] = if paused {
-                &[
+
+            let managed = self.worlds.slots.is_some();
+            let labels: &[&str] = match (paused, managed, self.worlds.empty()) {
+                (true, true, _) => &[
+                    "Продолжить",
+                    "Сохранить игру",
+                    "Настройки",
+                    "В главное меню",
+                    "На рабочий стол",
+                ],
+                (true, false, _) => &[
                     "Продолжить",
                     "Настройки",
                     "В главное меню",
                     "На рабочий стол",
-                ]
-            } else {
-                &["Играть", "Настройки", "Выйти из игры"]
+                ],
+                (false, true, true) => &["Новая игра", "Настройки", "Выйти из игры"],
+                (false, true, false) => &[
+                    "Продолжить",
+                    "Новая игра",
+                    "Загрузить игру",
+                    "Настройки",
+                    "Выйти из игры",
+                ],
+                _ => &["Играть", "Настройки", "Выйти из игры"],
             };
-            for (i, t) in labels.iter().enumerate() {
-                if w.nav(
-                    c,
-                    1 + i,
-                    97.,
-                    if paused { 297. } else { 367. } + 66. * i as f32,
-                    370.,
-                    30.,
-                    t,
-                    false,
-                ) {
-                    match i {
-                        0 => self.change(w, Page::Play),
-                        1 => {
+            for (i, &t) in labels.iter().enumerate() {
+                let y = if labels.len() == 5 {
+                    (if paused { 285. } else { 337. }) + 56. * i as f32
+                } else {
+                    (if paused { 297. } else { 367. }) + 66. * i as f32
+                };
+                if w.nav(c, 1 + i, 97., y, 377., 30., t, false) {
+                    self.worlds.message.clear();
+                    match t {
+                        "Новая игра" | "Загрузить игру" | "Сохранить игру" => {
+                            self.worlds.begin(w, t)
+                        }
+                        "Продолжить" | "Играть" => self.change(w, Page::Play),
+                        "Настройки" => {
                             self.draft = *s;
                             self.profile = if *s == DEFAULT { 0 } else { 3 };
                             self.change(w, Page::Settings)
                         }
-                        2 if paused => self.change(w, Page::Home),
+                        "В главное меню" => {
+                            if managed {
+                                self.worlds.request = Some(world_menu::Request::Home);
+                            }
+                            self.change(w, Page::Home);
+                        }
                         _ => return true,
                     }
+                    break;
                 }
             }
             c.grad([78., 605., 384., 1.], fade(GOLD, 0.65), fade(GOLD, 0.04));
             c.diamond(90., 642., 12., GOLD);
-            c.text(
-                115.,
-                642.,
-                16.,
-                &format!("{place}    ·    Мир {seed}"),
-                TEXT,
-            );
+            let label = if managed {
+                self.worlds.summary()
+            } else {
+                format!("{place}    ·    Мир {seed}")
+            };
+            c.fit(115., 642., 400., 16., &label, TEXT);
+            c.fit(81., 677., 435., 15., &self.worlds.message, GOLD);
             if paused && w.tap(27) {
                 self.change(w, Page::Play)
             }
