@@ -136,6 +136,7 @@ fn ribbon(c: &mut Canvas, [x, y]: [f32; 2], side: f32, key: &str, text: &str) {
 }
 
 pub struct Debug {
+    pub(super) photo: photo::Photo,
     pub lighting: crate::lighting::Style,
     pub controlled: bool,
     pub detached: Option<(Vec3, Vec3)>,
@@ -197,6 +198,7 @@ impl Debug {
         }
         Self {
             menu,
+            photo: photo::Photo::default(),
             controlled: false,
             detached: None,
             relocate: false,
@@ -258,7 +260,7 @@ impl Debug {
         self.panel && self.tab == 6
     }
     pub fn flying(&self) -> bool {
-        self.menu.page == Page::Play && !self.panel && !self.transition
+        self.menu.page == Page::Play && !self.panel && !self.transition && !self.photo.active()
     }
     fn monitor(
         &self,
@@ -422,6 +424,7 @@ impl Debug {
         bytes: u64,
         sz: (u32, u32),
         failed: bool,
+        fov: f32,
     ) -> bool {
         let w = &mut self.input;
         if h != 0 {
@@ -474,6 +477,9 @@ impl Debug {
                 18 => Some((157., 433.)),
                 50 => Some((902., 349.)),
                 65 => Some((902., 455.)),
+                69 => Some((150., 341.)), // Graphics with FSR selected
+                71 => Some((902., 441.)), // Bloom
+                77 => Some((902., 478.)), // Off
                 82 => Some((960., 640.)), // Apply (16:9 settings layout)
                 101 => Some((150., 367.)),
                 133 | 136 | 139 => Some((996., 108.)),
@@ -498,7 +504,11 @@ impl Debug {
             if f == 75 {
                 assert_eq!(self.menu.draft[3], 2)
             }
+            if f == 80 {
+                assert_eq!((self.menu.draft[7], self.menu.draft[15]), (1, 0));
+            }
             if f == 104 {
+                assert_eq!((cfg[7], cfg[15]), (1, 0));
                 assert!(self.menu.page == Page::Play)
             }
             if f == 167 {
@@ -513,6 +523,10 @@ impl Debug {
         }
         if cfg[17] == 0 {
             w.dt = 1.
+        }
+        let can_shoot = h != 0 && self.menu.page == Page::Play && !self.panel && !self.transition;
+        if self.photo.update(c, w, sky, pos, ang, cfg, fov, can_shoot) {
+            return false;
         }
         if w.tap(27) && w.cancel() {
             w.keys.clear()
@@ -1259,9 +1273,10 @@ impl Debug {
                             );
                         }
                         field!(12, 355., "DOF", &ON, &mut cfg[7]);
-                        label(c, 409., "МОНИТОР    /    F3");
+                        field!(18, 398., "Bloom", &ON, &mut cfg[15]);
+                        label(c, 438., "МОНИТОР    /    F3");
                         let mut hud = self.visible as u32;
-                        field!(13, 448., "Показать", &ON, &mut hud);
+                        field!(13, 473., "Показать", &ON, &mut hud);
                         self.visible = hud != 0;
                         for (i, t) in [
                             "Кадр и память",
@@ -1272,7 +1287,7 @@ impl Debug {
                         .iter()
                         .enumerate()
                         {
-                            field!(14 + i, 491. + i as f32 * 42., t, &ON, &mut self.groups[i]);
+                            field!(14 + i, 513. + i as f32 * 40., t, &ON, &mut self.groups[i]);
                         }
                     }
                 }

@@ -48,6 +48,7 @@ impl Sample {
         }
     }
 }
+#[derive(Clone)]
 pub struct Cycle {
     pub config: Climate,
     pub seed: i32,

@@ -14,6 +14,7 @@ pub struct Environment {
     pub temperature: [f32; 3],
     pub lunar_epoch: f32,
 }
+#[derive(Clone)]
 pub struct Sky {
     /// Astronomical direction, independent of the shadow caster handoff at dusk.
     pub sun: Vec3,
@@ -28,6 +29,7 @@ pub struct Sky {
     pub aa: bool,
     pub dof: bool,
     pub temperature_bias: f32,
+    pub evergreen: f32,
     pub regional_heat: f32,
     pub temperature: f32,
     pub view: i32,
@@ -57,6 +59,7 @@ impl Sky {
             aa: true,
             dof: true,
             temperature_bias: 0.,
+            evergreen: 0.,
             regional_heat: 0.,
             temperature: config.temperature[0],
             view: 0,
@@ -71,6 +74,10 @@ impl Sky {
         (self.day + self.cycle.offset).rem_euclid(crate::climate::YEAR)
     }
     pub fn advance(&mut self, dt: f32) -> [Vec4; 30] {
+        self.sample_frame(dt, false, false)
+    }
+    // Settle a newly selected front without advancing the calendar or snow pack.
+    pub(crate) fn sample_frame(&mut self, dt: f32, settle: bool, preview: bool) -> [Vec4; 30] {
         if self.cycle.speed > 0. {
             self.cycle.offset += self.cycle.speed * dt as f64;
         }
@@ -86,7 +93,8 @@ impl Sky {
         };
         let solar = body(longitude, 0.);
         let sid = solar.y.atan2(solar.x) + TAU * (turn - 0.5);
-        let phi = self.config.latitude.to_radians();
+        let belt = self.evergreen;
+        let phi = (self.config.latitude * (1. - belt * 0.63)).to_radians();
         let horizontal = |v: Vec3| {
             let a = v.x * sid.cos() + v.y * sid.sin();
             Vec3::new(
@@ -117,7 +125,8 @@ impl Sky {
             .normalize();
         let power = smooth(0., 0.21, moon.y) * (0.5 - 0.5 * sun.dot(moon)).clamp(0., 1.).powf(1.45);
         let direct = smooth(-0.4, 5., elevation);
-        let temperature = self.temperature_bias + hist.temp + self.regional_heat;
+        let raw = self.temperature_bias + hist.temp + self.regional_heat;
+        let temperature = raw + belt * (raw.clamp(21., 32.) - raw);
         let mut hist = hist;
         if self.regional_heat > 0. {
             for j in 0..4 {
@@ -129,9 +138,11 @@ impl Sky {
                 hist.ice[j] *= 1. - thaw;
             }
         }
+        // Keep the astronomical calendar; only the foliage phase is compressed.
+        hist.rain = (hist.rain * (1. + belt * (0.25 + 0.23 * longitude.cos()))).min(1.);
         self.temperature = temperature + 4. * sun.y;
 
-        self.weather_fx.step(
+        self.weather_fx.sample(
             dt,
             &self.config,
             &self.cycle,
@@ -142,14 +153,27 @@ impl Sky {
             night,
             self.elapsed,
             self.wind,
+            settle,
         );
+        // A paused preview must not convert the same particles on every frame.
+        // Explicit precipitation overrides the warm belt only in the preview.
+        if !preview || settle && (self.cycle.auto || self.weather == weather::FALL as i32) {
+            let fall = &mut self.weather_fx.fall;
+            fall.x += belt * fall.y;
+            fall.y *= 1. - belt;
+        }
         let fx = &self.weather_fx;
         self.front = fx.air.x.max(0.);
         self.fog = fx.air.y;
         let precip = fx.precipitation();
-        let state = self
-            .cycle
-            .update(hist, self.temperature, self.temperature_bias, precip, dt);
+        let mut state =
+            self.cycle
+                .update(hist, self.temperature, self.temperature_bias, precip, dt);
+        if belt > 0. {
+            state.snow = state.snow.min(Vec4::splat(1. - belt));
+            state.ice = state.ice.min(Vec4::splat(1. - belt));
+            self.cycle.cover = state.snow;
+        }
         self.cycle.daylight =
             24. / std::f32::consts::PI * (-phi.tan() * solar.z.asin().tan()).clamp(-1., 1.).acos();
         let wind = self.wind * 0.42 + fx.wind * 3.1;
@@ -163,7 +187,7 @@ impl Sky {
             power,
         );
         env[2] = Vec4::new(
-            year,
+            year + belt * (93. + 9. * longitude.sin() - year),
             temperature,
             self.temperature,
             self.config.temperature[0]
@@ -213,6 +237,7 @@ impl Sky {
             0.,
         );
         env[11] = fx.air;
+        env[15].w = belt;
         env[26] = fx.fall;
         env[27] = Vec4::new(fx.travel, fx.wind, fx.squall, fx.rain_time);
         env[28] = fx.bolt;

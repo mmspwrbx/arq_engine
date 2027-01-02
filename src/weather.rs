@@ -21,6 +21,7 @@ pub const NAMES: [&str; 16] = [
     "Авто",
 ];
 pub type Profiles = [[f32; 8]; COUNT];
+#[derive(Clone)]
 pub struct Front {
     pub profiles: Option<&'static Profiles>,
     pub mode: usize,
@@ -74,6 +75,22 @@ impl Front {
         night: f32,
         time: f32,
         wind: f32,
+    ) {
+        self.sample(dt, sky, cycle, sample, manual, temp, day, night, time, wind, false);
+    }
+    pub(super) fn sample(
+        &mut self,
+        dt: f32,
+        sky: &super::Environment,
+        cycle: &crate::climate::Cycle,
+        sample: crate::climate::Sample,
+        manual: i32,
+        temp: f32,
+        day: f32,
+        night: f32,
+        time: f32,
+        wind: f32,
+        settle: bool,
     ) {
         let local = temp - cycle.config.lapse * self.altitude;
         let event = (day * 365. / crate::climate::YEAR as f32).floor() as i32;
@@ -140,7 +157,7 @@ impl Front {
         }
         target *= strength;
         let air = Vec4::new(f[0], f[1], f[2], f[3]);
-        let k = 1. - (-dt * if cycle.auto { 0.65 } else { 1.35 }).exp();
+        let k = if settle { 1. } else { 1. - (-dt * if cycle.auto { 0.65 } else { 1.35 }).exp() };
         self.air = self.air.lerp(air, k);
         self.fall = self.fall.lerp(target, k);
         self.squall += ((if self.mode == 13 { strength } else { 0. }) - self.squall) * k;

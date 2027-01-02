@@ -121,7 +121,7 @@ impl Air {
         self.last = observer;
         let basin = B::WATER;
         let col = ((eye.x - basin.lip) / basin.basin).round();
-        let row = ((eye.z + 685.) / basin.period).round();
+        let row = w.feeder_row(eye.z);
         let impact = Vec3::new(
             col * basin.basin + basin.lip + basin.throw,
             w.level(basin.lip + basin.throw),

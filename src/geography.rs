@@ -38,7 +38,7 @@ impl Preset {
                 .ok_or("invalid climate preset")
         };
         let p = Self {
-            revision: read(1., 2.)? as u32,
+            revision: read(1., 4.)? as u32,
             origin: read(-50000., 50000.)?,
             span: read(300., 50000.)?,
             humidity: read(-100., 100.)? / 100.,
@@ -86,6 +86,10 @@ pub struct Basin {
     pub side: f32,
 }
 impl Basin {
+    /// Stable planform key, shared by shoreline carving and the provider's dressing.
+    pub fn shape(self) -> u32 {
+        hash(self.id.x, self.id.seed ^ 0x516aa, self.id.z) & 3
+    }
     pub fn point(self, x: f32, z: f32) -> Vec2 {
         Vec2::new(self.lip.x + x, self.lip.z + self.side * z)
     }
@@ -137,6 +141,36 @@ impl<B: Biome> World<B> {
             shelter,
         }
     }
+    // Densify only beyond the first warm catchment. Keep the centre of
+    // each legacy basin free for the ocean, with tributaries on either side.
+    fn first_dense_row(&self) -> f32 {
+        let cfg = self.geography.preset;
+        ((cfg.origin + 0.69 * cfg.span + 685.) / B::WATER.period).ceil()
+    }
+    pub fn feeder_z(&self, row: f32) -> f32 {
+        let period = B::WATER.period;
+        if self.geography.preset.revision >= 4 {
+            let first = self.first_dense_row();
+            if row > first {
+                let cycle = ((row - first + 1.) / 3.).floor();
+                return (first + cycle) * period - 685.
+                    + (row - first - 3. * cycle) * (period * 0.231);
+            }
+        }
+        row * period - 685.
+    }
+    pub fn feeder_row(&self, z: f32) -> f32 {
+        let period = B::WATER.period;
+        let base = ((z + 685.) / period).round();
+        if self.geography.preset.revision >= 4 {
+            let first = self.first_dense_row();
+            if base >= first {
+                let branch = ((z + 685. - base * period) / (period * 0.231)).round();
+                return first + ((base - first) * 3. + branch.clamp(-1., 1.)).max(0.);
+            }
+        }
+        base
+    }
     // No calls to sample_at here: this predicate also runs during channel carving.
     pub fn basin(&self, x: i32, z: i32) -> Decision {
         let cfg = self.geography.preset;
@@ -161,6 +195,18 @@ impl<B: Biome> World<B> {
         let lift = 2.8 * ((h >> 8) % 100) as f32 / 100.;
         let c = self.zone(p, level);
         let slope = self.massif(p.x, p.y);
+        let mut width = 13. + ((h >> 16) % 60) as f32 * 0.1;
+        let mut length = 17. + ((h >> 9) % 49) as f32 * 0.1;
+        if cfg.revision >= 4 {
+            let (across, along) = match h & 3 {
+                0 => (0.82, 1.28),
+                1 => (1.42, 0.94),
+                2 => (1.22, 1.27),
+                _ => (1., 1.),
+            };
+            width *= across;
+            length *= along;
+        }
         let d = if c.heat < template.heat {
             Err("Cold")
         } else if c.moisture < template.moisture {
@@ -184,8 +230,8 @@ impl<B: Biome> World<B> {
                 },
                 lip: Vec3::new(p.x, top + lift, p.y),
                 level,
-                width: 13. + ((h >> 16) % 60) as f32 * 0.1,
-                length: 17. + ((h >> 9) % 49) as f32 * 0.1,
+                width,
+                length,
                 relief: 11. + ((h >> 20) % 94) as f32 * 0.1,
                 side: if h & 0x80000000 == 0 { 1. } else { -1. },
             })
@@ -202,8 +248,8 @@ impl<B: Biome> World<B> {
             return None;
         }
         let rule = B::WATER;
-        let z = ((p.y + 685.) / rule.period).round();
-        if (p.y + 685. - z * rule.period).abs() > margin + 65. {
+        let z = self.feeder_row(p.y);
+        if (p.y - self.feeder_z(z)).abs() > margin + 65. {
             return None;
         }
         let x = ((p.x - rule.lip) / rule.basin).round();

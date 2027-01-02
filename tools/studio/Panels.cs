@@ -149,7 +149,7 @@ partial class Studio {
  Button Season(string name,int day){return Btn(name,()=>{worldInputs[6].Text=day.ToString();ApplyWorld();});}
  TextBox[] bands;
  string bandFile;
- readonly int[] bandMin={1,-50000,300,-100,0,0},bandMax={2,50000,50000,100,100,100};
+ readonly int[] bandMin={1,-50000,300,-100,0,0},bandMax={4,50000,50000,100,100,100};
  void Geography(){
   bands=null;
   if(provider==null)return;

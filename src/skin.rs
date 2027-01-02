@@ -294,8 +294,12 @@ impl Skin {
         layout: vk::PipelineLayout,
         k: i32,
         highlight: bool,
+        hide_player: bool,
     ) {
         for slot in self.slots() {
+            if slot == 0 && hide_player {
+                continue;
+            }
             d.cmd_bind_pipeline(
                 c,
                 vk::PipelineBindPoint::GRAPHICS,

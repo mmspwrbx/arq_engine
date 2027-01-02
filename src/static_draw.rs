@@ -22,6 +22,8 @@ pub(super) struct Meshes {
     layout: vk::PipelineLayout,
     pipe: vk::Pipeline,
     shadow: vk::Pipeline,
+    card: Option<vk::Pipeline>,
+    masked: Option<[vk::Pipeline; 2]>,
     instances: vk::Buffer,
     ptr: *mut [f32; 16],
     draws: Vec<(usize, usize, usize, u32, u32)>,
@@ -80,7 +82,7 @@ impl Meshes {
             11,
             kit.palettes as u32 * 2,
         );
-        let instances = g.buffer(4096 * 64, B::VERTEX_BUFFER, true);
+        let instances = g.buffer(32768 * 64, B::VERTEX_BUFFER, true);
         let d = &g.d;
         let ty = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
         let sampler = d
@@ -205,6 +207,19 @@ impl Meshes {
             layout,
             pipe: make(false),
             shadow: make(true),
+            // Enable cutout geometry only with its matching shadow mask.
+            masked: (shader_dir.join("static_leaf.f.spv").is_file()
+                && shader_dir.join("static_cut.f.spv").is_file())
+            .then(|| {
+                [
+                    make_pipeline(&shader_dir, d, layout, "static_leaf", false, false),
+                    make_pipeline(&shader_dir, d, layout, "static_cut", true, false),
+                ]
+            }),
+            card: shader_dir
+                .join("static_card.f.spv")
+                .is_file()
+                .then(|| make_pipeline(&shader_dir, d, layout, "static_card", false, false)),
             instances,
             ptr: g.map(instances).cast(),
             draws: vec![],
@@ -309,6 +324,7 @@ impl Meshes {
         w: &world::World<G>,
         stream: &stream::Stream,
         pos: Vec3,
+        vp: Mat4,
         dt: f32,
         env: &[Vec4],
         pixels: f32,
@@ -328,7 +344,7 @@ impl Meshes {
             if !self.requested[l.model]
                 && l.pos.distance(pos)
                     < if self.kit.assets[l.model].role == "canopy" {
-                        710.
+                        825.
                     } else {
                         390.
                     }
@@ -348,6 +364,7 @@ impl Meshes {
             self.upload(g, job)
         }
         let mut previous = std::mem::take(&mut self.lods);
+        let planes = vp.transpose();
         let mut batches = std::collections::BTreeMap::new();
         for l in instances {
             let id = l.model;
@@ -356,14 +373,36 @@ impl Meshes {
             };
             let a = &self.kit.assets[id];
             let dist = pos.distance(l.pos);
-            if dist > if a.role == "canopy" { 675. } else { 360. } {
+            if dist > if a.role == "canopy" { 800. } else { 360. } {
                 continue;
+            }
+            // Cull individual scatter instances before batching. Keep off-camera
+            // shadow casters for the complete 82 metre shadow range.
+            if dist > 100. {
+                let v = vp * l.pos.extend(1.);
+                let radius = a.max.abs().max(a.min.abs()).length()
+                    * if a.role == "canopy" { 1.16 } else { 1. };
+                if (0..3).any(|axis| {
+                    v[axis].abs()
+                        > v.w
+                            + radius
+                                * (planes.col(axis).truncate().length()
+                                    + planes.w_axis.truncate().length())
+                }) {
+                    continue;
+                }
             }
             let px = pixels / dist.max(1.);
             let foliage = matches!(a.role.as_str(), "foliage" | "canopy");
             // Distant canopy has one silhouette. Avoid churning the hysteresis map
             // for the hundreds of instances that cannot cross a threshold.
-            let lod = if foliage && px < 10. {
+            let lod = if a.role == "canopy" && dist < 107. {
+                if dist < 34. {
+                    0
+                } else {
+                    1
+                }
+            } else if foliage && px < 10. {
                 2
             } else {
                 let lod =
@@ -385,6 +424,9 @@ impl Meshes {
                     };
                     mat *= Mat4::from_translation(p.pivot) * rot * Mat4::from_translation(-p.pivot)
                 }
+                if a.role == "canopy" && lod == 2 && p.n[2] == 6 {
+                    mat.z_axis.w = 1.;
+                }
                 mat.x_axis.w = (id.min(self.kit.palettes - 1) * 2) as f32;
                 mat.y_axis.w = if a.role == "dock" { 3. } else { 0. };
                 batches
@@ -396,7 +438,7 @@ impl Meshes {
         self.draws.clear();
         let mut first = 0;
         for ((id, j, lod), batch) in batches {
-            if first + batch.len() > 4096 {
+            if first + batch.len() > 32768 {
                 break;
             }
             ptr::copy_nonoverlapping(batch.as_ptr(), self.ptr.add(first), batch.len());
@@ -430,11 +472,17 @@ impl Meshes {
             0,
             std::slice::from_raw_parts(data.as_ptr().cast(), 112),
         );
+        let opaque = if shadow { self.shadow } else { self.pipe };
+        let mut active = opaque;
         for &(id, j, lod, first, count) in &self.draws {
             let (b, parts) = self.loaded[id].as_ref().unwrap();
             let p = &parts[j];
             let a = &self.kit.assets[id];
-            let radius = a.max.abs().max(a.min.abs()).length();
+            if shadow && lod == 2 && a.role == "canopy" && p.n[2] == 6 {
+                continue;
+            }
+            let radius =
+                a.max.abs().max(a.min.abs()).length() * if a.role == "canopy" { 1.16 } else { 1. };
             if (first..first + count).all(|i| {
                 let m = &*self.ptr.add(i as usize);
                 let v = vp * Vec4::new(m[12], m[13], m[14], 1.);
@@ -448,15 +496,40 @@ impl Meshes {
             }) {
                 continue;
             }
+            let card = !shadow && a.role == "canopy" && lod == 2 && p.n[2] == 6;
+            let pipeline = if card {
+                self.card.unwrap_or(opaque)
+            } else if matches!(a.role.as_str(), "foliage" | "canopy") {
+                self.masked.map_or(opaque, |pair| pair[shadow as usize])
+            } else {
+                opaque
+            };
+            if pipeline != active {
+                d.cmd_bind_pipeline(c, bind, pipeline);
+                active = pipeline;
+            }
             d.cmd_bind_vertex_buffers(c, 0, &[*b, self.instances], &[p.v - (2 * TEX) as u64, 0]);
             d.cmd_bind_index_buffer(c, *b, p.i - (2 * TEX) as u64, vk::IndexType::UINT32);
-            d.cmd_draw_indexed(c, p.n[lod], count, 0, 0, first);
+            let n = if shadow && matches!(a.role.as_str(), "foliage" | "canopy" | "outcrop") {
+                p.n[lod.max(1)]
+            } else {
+                p.n[lod]
+            };
+            d.cmd_draw_indexed(c, n, count, 0, 0, first);
             submitted += 1;
         }
         submitted
     }
     pub unsafe fn release(self, d: &Device) {
         d.destroy_pipeline(self.pipe, None);
+        if let Some(pair) = self.masked {
+            for p in pair {
+                d.destroy_pipeline(p, None);
+            }
+        }
+        if let Some(card) = self.card {
+            d.destroy_pipeline(card, None);
+        }
         d.destroy_pipeline(self.shadow, None);
         d.destroy_pipeline_layout(self.layout, None);
         d.destroy_descriptor_pool(self.pool, None);

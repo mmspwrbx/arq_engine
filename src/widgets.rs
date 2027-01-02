@@ -62,7 +62,7 @@ impl Widgets {
         let pad = platform::pad(h);
         for k in [
             1, 8, 9, 13, 27, 37, 38, 39, 40, 114, 116, 189, 109, 190, 110, 188, 32, 115, 51, 52,
-            53, 54, 55, 78, 82, 84, 119,
+            53, 54, 55, 78, 82, 84, 119, 187, 107, 72, 123,
         ]
         .into_iter()
         .chain(48..=50)
@@ -388,6 +388,20 @@ impl Widgets {
         max: u32,
         suffix: &str,
     ) {
+        self.formatted_slider(c, id, r, v, min, max, |value| {
+            if suffix == "day" {
+                format!("{:.1}", value as f32 / 10.)
+            } else if suffix == "°C" {
+                format!("{:+}°", value as i32 - 40)
+            } else {
+                format!("{value}{suffix}")
+            }
+        });
+    }
+    pub fn formatted_slider(
+        &mut self, c: &mut Canvas, id: usize, r: Color, v: &mut u32,
+        min: u32, max: u32, format: impl FnOnce(u32) -> String,
+    ) {
         let [x, y, w, h] = r;
         let left = x + w * 0.32;
         let track = w * 0.64;
@@ -409,13 +423,7 @@ impl Widgets {
             y + h / 2.,
             w * 0.26,
             h * 0.4,
-            &if suffix == "day" {
-                format!("{:.1}", *v as f32 / 10.)
-            } else if suffix == "°C" {
-                format!("{:+}°", *v as i32 - 40)
-            } else {
-                format!("{}{}", v, suffix)
-            },
+            &format(*v),
             if self.focus == id { GOLD } else { TEXT },
         );
         c.rect([left, y + h / 2. - 1.5, track, 3.], fade(MUTED, 0.41));

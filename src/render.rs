@@ -28,6 +28,8 @@ mod fsr;
 mod fsr_trace;
 #[path = "menu.rs"]
 mod menu;
+#[path = "photo.rs"]
+mod photo;
 #[path = "pass.rs"]
 mod pass;
 #[path = "widgets.rs"]
@@ -361,10 +363,12 @@ unsafe fn build_pipeline(
         .map_entries(&entries)
         .data(&flag);
     for (suffix, kind) in [("v", Stage::VERTEX), ("f", Stage::FRAGMENT)] {
-        if shadow && suffix == "f" {
+        if shadow && suffix == "f" && name != "static_cut" {
             break;
         }
-        let shader = if matches!(name, "horizon_depth" | "horizon_equal") {
+        let shader = if matches!(name, "static_card" | "static_leaf" | "static_cut") && suffix=="v" {
+            "static_mesh"
+        } else if matches!(name, "horizon_depth" | "horizon_equal") {
             "horizon"
         } else if matches!(name, "wood_depth" | "wood_equal") {
             "wood"
@@ -466,7 +470,7 @@ unsafe fn build_pipeline(
             offset: 60,
         });
     }
-    if name == "static_mesh" {
+    if matches!(name,"static_mesh"|"static_card"|"static_leaf"|"static_cut") {
         attrs.push(vk::VertexInputAttributeDescription {
             location: 10,
             binding: 0,
@@ -760,7 +764,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
         && args
             .iter()
             .all(|a| matches!(a.as_str(), "menu" | "ui_test"));
-    let smoke = ui_test || args.iter().any(|a| a == "smoke");
+    let photo_test = args.iter().any(|a| a == "photo_test")
+        && std::env::var_os("ARQ_TEST_OUTPUT").is_some();
+    let smoke = ui_test || photo_test || args.iter().any(|a| a == "smoke");
     let manual = !present
         && !args
             .iter()
@@ -802,7 +808,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let approach = args.iter().any(|s| s == "approach");
     let mut stream = stream::Stream::new::<G>(seed);
     let directory = output.join(tag);
-    if !manual || ui_test {
+    if !manual || ui_test || photo_test {
         fs::create_dir_all(&directory).unwrap()
     }
     let _reference_sun = r.v();
@@ -947,6 +953,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
     }
     if args.iter().any(|s| s == "nodof") {
         settings[7] = 0
+    }
+    if args.iter().any(|s| s == "nobloom") {
+        settings[15] = 0
     }
     #[cfg(feature = "editor")]
     if G::EDITOR || dock.is_some() {
@@ -1175,13 +1184,13 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let camera = g.buffer(crate::lighting::CAM_BYTES, B::UNIFORM_BUFFER, true);
     let cam_ptr = g.map(camera).cast::<f32>();
     let capture = !manual && args.iter().any(|a| a == "capture");
-    let read = if shot || capture || ui_test || args.iter().any(|s| s == "movie") {
+    let read = if shot || capture || ui_test || photo_test || args.iter().any(|s| s == "movie") {
         g.buffer((display.0 * display.1 * 4) as u64, B::TRANSFER_DST, true)
     } else {
         vk::Buffer::null()
     };
     let scripted = args.iter().any(|a| a == "game");
-    let mut playable = (scripted
+    let mut playable = (scripted || photo_test
         || ui_test && std::env::var_os("ARQ_TEST_OUTPUT").is_some()
         || manual
             && !smoke
@@ -1904,13 +1913,14 @@ pub unsafe fn run<G: Project>(config: Launch) {
     let mut sky_state = sky::Sky::new(G::ENVIRONMENT);
     sky_state.weather_fx.profiles = G::WEATHER;
     sky_state.weather_fx.altitude = pos.y;
+    sky_state.evergreen = G::evergreen(&terrain, pos);
     sky_state.regional_heat=terrain.zone(Vec2::new(pos.x,pos.z),pos.y).heat*G::WARMING;
     sky_state.weather = weather_id;
     sky_state
         .cycle
         .rebuild(seed, G::climate_config(), G::ENVIRONMENT.temperature);
     sky_state.cycle.auto = !(suite || dynamic_weather || param("weather=").is_some());
-    sky_state.dof = !args.iter().any(|s| s == "nodof");
+    sky_state.dof = settings[7] != 0;
     sky_state.aa = !args.iter().any(|s| s == "noaa");
     sky_state.view = args
         .iter()
@@ -2172,6 +2182,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
             break;
         }
         if let Some(c) = canvas.as_mut() {
+            if photo_test {
+                ui.photo.replay = Some(frame);
+            }
             if ui_test {
                 ui.replay = Some(frame)
             }
@@ -2259,6 +2272,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             ui.heading = actor_frame.heading;
             ui.compass = actor_frame.compass;
             let panel_was_open = ui.panel;
+            let game_fov = base_fov * settings[10] as f32 / 100.;
             if ui.update(
                 c,
                 tag,
@@ -2275,6 +2289,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 g.allocated,
                 (w, h),
                 error_fsr,
+                game_fov,
             ) {
                 break;
             }
@@ -2342,16 +2357,21 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 assert!(boot.elapsed().as_secs() < 90, "stream transition timeout");
             }
             if smoke {
-                if frame >= if ui_test { 180 } else { 8 } {
+                if frame >= if ui_test { 180 } else if photo_test { 132 } else { 8 } {
                     println!("{frame} frames presented");
                     break;
                 }
-                ang.y += 0.02;
-                pos.z -= 0.02;
+                if !photo_test {
+                    ang.y += 0.02;
+                    pos.z -= 0.02;
+                }
             }
             let now = platform::mouse();
-            let delta = look.update(hwnd, has_actor && ui.flying(), now);
-            if ui.flying() {
+            let delta = look.update(hwnd, has_actor && ui.flying()
+                || ui.photo.active() && platform::key(hwnd, 2), now);
+            if ui.photo.active() {
+                ui.photo.motion(hwnd, dt, &mut pos, &mut ang, delta, &settings);
+            } else if ui.flying() {
                 if has_actor || platform::key(hwnd, 2) {
                     let [dx, dy] = if has_actor {
                         delta
@@ -2527,7 +2547,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
             let focus =
                 ui.detached.is_none() && (ui.flying() || scripted && !manual && !tools_preview);
             let active = focus || ui.menu.paused() || ui.panel || ui.transition;
-            if in_title || ui.detached.is_some() {
+            if in_title || ui.detached.is_some() || ui.photo.active() {
                 // Hold the pose without gameplay input, saves or warps.
                 if entering_title {
                     ctrl.title_view(&mut sky_state, &mut pos, &mut ang, &mut actor_frame);
@@ -2579,11 +2599,12 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 actor_frame.active = false;
                 actor_frame.views.clear();
             }
+            let show_player = actor_frame.active && !ui.photo.hide_player();
             for (i, name) in names.iter().enumerate() {
                 if name == "water" {
                     // std140 water block. Each property is followed by a vec4 spacer.
                     let base = mp.add(i * 2048);
-                    let speed = if actor_frame.active {
+                    let speed = if show_player {
                         actor_frame.velocity.length()
                     } else {
                         0.
@@ -2596,7 +2617,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                         16,
                     );
                     *base.add(880).cast::<i32>() =
-                        if actor_frame.active && actor_frame.ripples.iter().any(|r| r[3] > 0.) {
+                        if show_player && actor_frame.ripples.iter().any(|r| r[3] > 0.) {
                             16
                         } else {
                             0
@@ -2609,7 +2630,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     "ground" | "lawn" | "meadow" | "finegrass" | "fargrass" | "herbs"
                 ) {
                     let base = mp.add(i * 2048);
-                    let foot = if actor_frame.active {
+                    let foot = if show_player {
                         actor_frame.feet
                     } else {
                         Vec3::splat(-10000.)
@@ -2617,7 +2638,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     if name == "ground" {
                         let field = &actor_frame.surface;
                         ptr::copy_nonoverlapping(field.center.as_ptr(), base.add(640).cast(), 2);
-                        *base.add(656).cast::<f32>() = (actor_frame.active
+                        *base.add(656).cast::<f32>() = (show_player
                             && field.visible
                             && field.pixels.len() == FIELD_BYTES)
                             as u8 as f32;
@@ -2638,7 +2659,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                     } else {
                         ptr::copy_nonoverlapping(foot.to_array().as_ptr(), base.add(832).cast(), 3);
                     }
-                    let light = actor_frame.light.extend(if actor_frame.active {
+                    let light = actor_frame.light.extend(if show_player {
                         actor_frame.palette[63].x_axis.w
                     } else {
                         0.
@@ -2651,9 +2672,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
         if let Some(host)=studio.as_mut(){
             if !host.frame(hwnd,dt,display,&mut sky_state,&mut pos,&mut ang,home,ori){break}
         }
-        let inv = Mat4::from_translation(pos) * Mat4::from_euler(EulerRot::YXZ, ang.y, ang.x, 0.);
+        let (fov, roll) = ui.photo.lens(w as f32 / h as f32, base_fov * settings[10] as f32 / 100.);
+        let inv = Mat4::from_translation(pos) * Mat4::from_euler(EulerRot::YXZ, ang.y, ang.x, roll);
         let view = inv.inverse();
-        let fov = base_fov * settings[10] as f32 / 100.;
+        let photo_cut = std::mem::take(&mut ui.photo.reset_history);
         let mut proj = Mat4::perspective_rh(fov, w as f32 / h as f32, near, far);
         proj.y_axis.y *= -1.;
         if let Some(f) = upscaler.as_mut() {
@@ -2665,7 +2687,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 view,
                 pos,
                 inv.z_axis.truncate(),
-                !valid_history
+                !valid_history || photo_cut
                     || ui.transition
                     || pause_started.is_some()
                     || actor_frame.active != had_actor
@@ -2741,10 +2763,11 @@ pub unsafe fn run<G: Project>(config: Launch) {
             sky_state.rate = 1. / 180.;
         }
         sky_state.weather_fx.altitude = pos.y;
+        sky_state.evergreen = G::evergreen(&terrain, pos);
         sky_state.regional_heat=terrain.zone(Vec2::new(pos.x,pos.z),pos.y).heat*G::WARMING;
         sky_state.weather_fx.forward =
             glam::Vec2::new(-inv.z_axis.x, -inv.z_axis.z).normalize_or_zero();
-        let env_dt = if ui.menu.paused() {
+        let env_dt = if ui.menu.paused() || ui.photo.active() {
             0.
         } else if movie || scripted && !manual {
             1. / 30.
@@ -2755,7 +2778,9 @@ pub unsafe fn run<G: Project>(config: Launch) {
         } else {
             1. / 60.
         };
-        let mut env = sky_state.advance(env_dt);
+        let mut env = sky_state.sample_frame(
+            env_dt, std::mem::take(&mut ui.photo.settle), ui.photo.active(),
+        );
         // Optional hydrology anchor in two reserved weather components.
         if let Some(b)=terrain.basin_near(Vec2::new(pos.x,pos.z),125.) {
             env[9].w=b.lip.x;
@@ -2765,7 +2790,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
         if let Some(lab) = &lab {
             lab.light(&mut env);
         }
-        let walking = actor_frame.active && ui.detached.is_none();
+        let walking = actor_frame.active && ui.detached.is_none() && !ui.photo.active();
         let observer = if walking { actor_frame.feet } else { pos };
         let velocity = if walking {
             actor_frame.velocity
@@ -2849,16 +2874,31 @@ pub unsafe fn run<G: Project>(config: Launch) {
         }
         env[14].x = settings[13] as f32 / 100.;
         env[14].y = upscaler.is_some() as u32 as f32;
-        env[14].z = ui.focus_m as f32;
+        // Positive distances are manual. Negative distances protect the subject
+        // in follow mode, including when a wall pushes the camera forward.
+        env[14].z = if walking && ui.focus_m == 0 {
+            -pos.distance(actor_frame.feet + Vec3::Y).max(0.1)
+        } else {
+            ui.focus_m as f32
+        };
         // Match surface texture footprints to the display, independent of DOF.
         env[14].w = (w as f32 / display.0 as f32).log2().clamp(-1.5, 0.);
         env[15] = Vec4::new(
             settings[14] as f32,
             settings[15] as f32,
             settings[16] as f32,
-            0.,
+            sky_state.evergreen,
         );
         env[10].z *= ui.focus_strength as f32 / 100.;
+        let subject = if ui.photo.active() && actor_frame.active && !ui.photo.hide_player() {
+            let clip = proj * view * (actor_frame.feet + Vec3::Y).extend(1.);
+            (clip.x.abs().max(clip.y.abs()) < clip.w).then_some(clip.w.max(0.1))
+        } else {
+            None
+        };
+        let tone = ui.photo.grade(&mut env, subject);
+        ptr::copy_nonoverlapping(tone.to_array().as_ptr(),
+            cam_ptr.add(crate::lighting::PHOTO_OFFSET as usize / 4), 4);
         let sun = env[0].truncate();
         // Cam solar direction follows the 337 vec4 weather records (std140 offset 6288).
         let solar = sky_state.sun;
@@ -2888,7 +2928,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
             } else {
                 0.
             },
-            0.,
+            // Regional blend independent of observer altitude (including fly mode).
+            if terrain.geography.preset.revision >= 4 {
+                terrain.geography.preset.latitude(pos.z)
+            } else { 0. },
         );
         ptr::copy_nonoverlapping(env.as_ptr().cast::<f32>(), cam_ptr.add(104), 120);
         let mut matrices = [
@@ -2944,7 +2987,10 @@ pub unsafe fn run<G: Project>(config: Launch) {
             0
         };
         g.begin();
-        if let Some(pass)=&mut meshes{pass.prepare(&mut g,&terrain,&stream,pos,env_dt,&env,h as f32*proj.y_axis.y.abs()*0.5,shot);}
+        if let Some(pass)=&mut meshes{pass.prepare(&mut g,&terrain,&stream,pos,proj*view,env_dt,&env,h as f32*proj.y_axis.y.abs()*0.5,shot);}
+        let photo_read = ui.photo.request.then(|| {
+            g.buffer(display.0 as u64 * display.1 as u64 * 4, B::TRANSFER_DST, true)
+        });
         let acquired = elapsed();
         let acq_cycles = platform::cycles();
         if let Some(t) = &dispatch_trace {
@@ -3039,7 +3085,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
         let draw_skin = |k| {
             if let Some(skin) = &skin {
                 if actor_frame.active {
-                    skin.draw(&d, c, layout, k, highlight);
+                    skin.draw(&d, c, layout, k, highlight && !ui.photo.active(), ui.photo.hide_player());
                     // Accessory groups replace both bindings, including instance data.
                     // Restore both before any terrain or water draw.
                     d.cmd_bind_vertex_buffers(
@@ -3647,7 +3693,7 @@ pub unsafe fn run<G: Project>(config: Launch) {
                             .color_attachments(&[attachment(motion, false, true)])
                             .depth_attachment(&attachment(depth, true, true)),
                     );
-                    skin.as_ref().unwrap().draw(&d, c, layout, -4, false);
+                    skin.as_ref().unwrap().draw(&d, c, layout, -4, false, ui.photo.hide_player());
                     d.cmd_end_rendering(c);
                     dc += 1;
                 },
@@ -3692,14 +3738,24 @@ pub unsafe fn run<G: Project>(config: Launch) {
                 1,
             );
         }
-        if let Some(canvas) = &canvas {
+        if let Some(buffer) = photo_read {
+            // Capture the final display image without compositing HUD or guides.
+            assert_eq!(display, (target.extent.width, target.extent.height));
+            d.cmd_copy_image_to_buffer(
+                c, target.im, L::TRANSFER_SRC_OPTIMAL, buffer,
+                &[vk::BufferImageCopy::default()
+                    .image_subresource(sub(Aspect::COLOR, 0, 1))
+                    .image_extent(target.extent)],
+            );
+        } else if let Some(canvas) = &canvas {
             canvas.draw(&g, target)
         }
         #[cfg(feature="editor")]
         if let Some(host)=&studio{host.canvas.draw(&g,target)}
         stamp(4);
         let take = sequence && frame >= 0
-            || ui_test && matches!(frame, 28 | 62 | 88 | 137 | 166 | 178)
+            || photo_test && matches!(frame, 16 | 29 | 55 | 76 | 81 | 102 | 129)
+            || ui_test && matches!(frame, 28 | 62 | 80 | 88 | 137 | 166 | 178)
             || capture
                 && (matches!(frame, 0 | 1 | 2 | 22 | 23 | 45 | 90 | 135 | 180 | 270 | 359)
                     || (flight && (423..=470).contains(&frame))
@@ -3757,6 +3813,15 @@ pub unsafe fn run<G: Project>(config: Launch) {
         }
         let waited = elapsed();
         let end_cycles = platform::cycles();
+        if let Some(b) = photo_read {
+            let pixels = std::slice::from_raw_parts(g.map(b), (display.0 * display.1 * 4) as usize).to_vec();
+            let i = g.buf.iter().position(|v| v.b == b).unwrap();
+            let mem = g.buf.swap_remove(i).mem;
+            d.unmap_memory(mem);
+            d.destroy_buffer(b, None);
+            d.free_memory(mem, None);
+            ui.photo.save(pixels, display);
+        }
         if encode {
             use std::io::Write;
             let px = g.map(read);
@@ -3973,6 +4038,8 @@ pub unsafe fn run<G: Project>(config: Launch) {
             break;
         }
     }
+    ui.photo.restore(&mut sky_state, &mut pos, &mut ang);
+    ui.photo.complete();
     if let Some(ctrl) = playable.as_ref() {
         ctrl.save_game(&sky_state);
     }

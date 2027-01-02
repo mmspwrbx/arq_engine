@@ -3,7 +3,8 @@ use glam::{Vec3, Vec4};
 use std::{fs, path::Path};
 
 const N: usize = 24;
-pub(crate) const CAM_BYTES: u64 = 6304 + 16 * N as u64;
+pub(crate) const PHOTO_OFFSET: u64 = 6304 + 16 * N as u64;
+pub(crate) const CAM_BYTES: u64 = PHOTO_OFFSET + 16;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Style {
     pub preset: u32,

@@ -91,14 +91,22 @@ impl<B: Biome> World<B> {
     }
     pub fn feeder_axis(&self, u: f32, column: f32, row: f32) -> f32 {
         let mut x = f32::min(-48., u) + column * B::WATER.basin;
-        let mut z = -685. + row * B::WATER.period;
+        let mut z = self.feeder_z(row);
         let mut bend = self.atlas.get_noise_2d(x * 0.91, z) * 54.
             + f32::sin(0.043 * x) * 7.
             + self.noise.get_noise_2d(x, z) * 2.;
         let mut fall_x = B::WATER.lip + column * B::WATER.basin;
         let mut spill =
             self.atlas.get_noise_2d(fall_x * 0.91, z) * 54. + f32::sin(0.043 * fall_x) * 7.;
-        return z + mix(spill, bend, smoothstep(5., 40., f32::abs(u - B::WATER.lip)));
+        // Keep the main current opposite the walk-in shelf until it clears the pool.
+        let reach = u - B::WATER.lip;
+        if self.geography.preset.revision >= 4
+            && reach > 0.
+            && self.geography.preset.latitude(z) > 0.75
+        {
+            return z + mix(spill, bend, smoothstep(38., 99., reach));
+        }
+        return z + mix(spill, bend, smoothstep(5., 40., reach.abs()));
     }
     pub fn rock_level(&self, u: f32) -> f32 {
         return 23. * (1. - smoothstep(B::WATER.source - 8., B::WATER.lip + 8., u))
@@ -122,6 +130,65 @@ impl<B: Biome> World<B> {
         }
         let mut skew = self.lip_shift(v);
         return u - skew * (1. - smoothstep(4., 14., f32::abs(u - B::WATER.lip)));
+    }
+    // Offset successive lips across the width, with zero displacement on
+    // the centreline. Retain the original plunge and its collision profile.
+    fn water_station(&self, u: f32, v: f32, row: f32) -> f32 {
+        let reach = (u - B::WATER.lip).abs();
+        if self.geography.preset.revision < 4
+            || reach <= 14.
+            || self.geography.preset.latitude(self.feeder_z(row)) <= 0.75
+        {
+            return self.ledge(u, v);
+        }
+        let skew = (0.53 * v).sin() * (0.157 * u).cos() + 0.58 * (0.17 * v * v).sin();
+        u + 1.41 * skew * smoothstep(14., 26., reach) * (1. - smoothstep(6., 14., v.abs()))
+    }
+    // Ease the upper reach into short shelves. Interpolate only between
+    // monotone profiles, so no terrace can send the river uphill.
+    fn terrace(&self, u: f32, row: f32, col: f32) -> f32 {
+        let h = self.level(u);
+        let cfg = self.geography.preset;
+        if cfg.revision >= 4 {
+            let weight = smoothstep(0.35, 0.9, cfg.latitude(self.feeder_z(row)));
+            if weight == 0. || h <= 0. {
+                return h;
+            }
+            // Fit stepped reaches between fixed source, plunge and outlet levels.
+            // One monotone function serves water geometry, current and foam.
+            let k = hash(col as i32, self.seed ^ 717, row as i32);
+            let bias = (k % 101) as f32 * 0.028 - 1.4;
+            let stair = |a: f32, b: f32| smoothstep(a, b, h);
+            let stepped = if h > 22. && h < 44. {
+                let pair = if k & 256 == 0 {
+                    7. * stair(28.8 + bias, 29.46 + bias)
+                } else {
+                    2.5 * stair(27.5 + bias, 27.91 + bias) + 4.5 * stair(29.4 + bias, 29.98 + bias)
+                };
+                22. + 2. * stair(22.65, 22.89)
+                    + 3. * stair(23.85, 24.15)
+                    + pair
+                    + 6. * stair(36. - bias, 36.8 - bias)
+                    + 4. * stair(41., 41.55)
+            } else if h < 10. {
+                if k & 128 == 0 {
+                    4. * stair(1.65, 2.05) + 6. * stair(6. + bias, 6.46 + bias)
+                } else {
+                    3. * stair(0.6, 1.05)
+                        + 4. * stair(4.4 + bias, 4.91 + bias)
+                        + 3. * stair(8.1, 8.52)
+                }
+            } else {
+                h
+            };
+            return mix(h, stepped, weight * 0.94);
+        }
+        if cfg.revision < 3 || u >= B::WATER.lip || !(30.0..42.0).contains(&h) {
+            return h;
+        }
+        let mix = smoothstep(0.35, 0.9, cfg.latitude(self.feeder_z(row)));
+        let base = (h * 0.5).floor() * 2.;
+        h + mix * (base + 2. * smoothstep(0., 0.52, h - base) - h)
     }
     /// Speed in the horizontal plane (metres/second) and whitewater fraction.
     pub fn current(&self, x: f32, z: f32) -> (Vec2, f32) {
@@ -151,14 +218,15 @@ impl<B: Biome> World<B> {
         if c.y < 3. {
             let u = c.z;
             let branch = ((x - u) / B::WATER.basin).round();
-            let row = ((z + 685.) / B::WATER.period).round();
+            let row = self.feeder_row(z);
             let tangent = Vec2::new(
                 2.,
                 self.feeder_axis(u + 1., branch, row) - self.feeder_axis(u - 1., branch, row),
             )
             .normalize();
-            let profile = self.ledge(u, c.w);
-            let grade = self.level(profile - 1.) - self.level(profile + 1.);
+            let profile = self.water_station(u, c.w, row);
+            let grade =
+                self.terrace(profile - 1., row, branch) - self.terrace(profile + 1., row, branch);
             let d = (u - B::WATER.pond).abs();
             let lake = (1. - smoothstep(8., 32., d))
                 .max((1. - smoothstep(30., 36., d)) * smoothstep(3., 8., c.w.abs()));
@@ -182,8 +250,8 @@ impl<B: Biome> World<B> {
         (velocity, foam)
     }
     pub fn channel(&self, x: f32, z: f32) -> Vec4 {
-        let mut row = f32::round((z + 685.) / B::WATER.period);
-        if f32::abs(z + 685. - row * B::WATER.period) > 176. {
+        let mut row = self.feeder_row(z);
+        if f32::abs(z - self.feeder_z(row)) > 176. {
             return DRY;
         }
         let mut col = f32::round((x + 120.) / B::WATER.basin);
@@ -204,6 +272,13 @@ impl<B: Biome> World<B> {
             1.34,
             1.58 + 2.6 * smoothstep(-412., -281., u) + 0.79 * self.noise.get_noise_2d(x, center),
         );
+        let cascades = self.geography.preset.revision >= 4
+            && self.geography.preset.latitude(self.feeder_z(row)) > 0.75;
+        if cascades {
+            let ripple = self.atlas.get_noise_2d(x * 2.8, center);
+            let broad = smoothstep(B::WATER.source, -370., u) * (1. - smoothstep(-85., -50., u));
+            radius += broad * (1.65 + 1.32 * ripple + 1.1 * (0.117 * u).sin());
+        }
         radius += 2.5 * smoothstep(-128., -44., u);
         let mut bank = f32::max(f32::abs(v) - radius, f32::max(B::WATER.source - u, u - end));
         if f32::abs(u - B::WATER.source + 34.) < 108. {
@@ -252,16 +327,34 @@ impl<B: Biome> World<B> {
             if let Some(site) = self.basin_near(Vec2::new(x, z), 70.) {
                 let q = site.local(Vec2::new(x, z));
                 // Follow the upstream grade to avoid a secondary uphill reach.
-                let at = self.ledge(u, v);
+                let at = self.water_station(u, v, row);
                 let crest = site.lip.y - self.level(B::WATER.lip);
-                let rise = (self.level(B::WATER.lip - 68.) - self.level(B::WATER.lip)).max(0.);
+                let gradient = |u| {
+                    if self.geography.preset.revision >= 4 {
+                        self.terrace(u, row, col)
+                    } else {
+                        self.level(u)
+                    }
+                };
+                let rise = (gradient(B::WATER.lip - 68.) - self.level(B::WATER.lip)).max(0.);
                 lift = (crest
-                    - (self.level(at) - self.level(B::WATER.lip)).max(0.) * crest
+                    - (gradient(at) - self.level(B::WATER.lip)).max(0.) * crest
                         / rise.max(crest + 0.01))
                 .max(0.)
                     * (1. - smoothstep(B::WATER.lip, B::WATER.lip + B::WATER.throw, at));
                 if q.x > 2. {
-                    let edge = site.rim(q) + self.noise.get_noise_2d(x * 1.35, z * 1.35) * 1.6;
+                    let mut outline = site.rim(q);
+                    if cascades {
+                        let shape = site.shape();
+                        let bay = match shape {
+                            1 => Vec2::new(0.83, -0.85),
+                            2 => Vec2::new(1.38, -0.64),
+                            _ => Vec2::new(1., -0.43),
+                        };
+                        let offset = q - bay * Vec2::new(site.length, site.width);
+                        outline = self.confluence(outline, offset.length() - site.width * 0.58, 3.);
+                    }
+                    let edge = outline + self.noise.get_noise_2d(x * 1.35, z * 1.35) * 1.6;
                     let wet = self.confluence(bank, edge, 4.);
                     let terrace =
                         Vec2::new(q.x - site.length - 8., (q.y - site.width - 5.).min(0.)).length();
@@ -279,7 +372,8 @@ impl<B: Biome> World<B> {
             return DRY;
         }
         return Vec4::new(
-            (self.level(self.ledge(u, v)) + lift) * (1. - smoothstep(3., 29., bank)),
+            (self.terrace(self.water_station(u, v, row), row, col) + lift)
+                * (1. - smoothstep(3., 29., bank)),
             bank,
             u,
             v,
@@ -308,7 +402,14 @@ impl<B: Biome> World<B> {
         let mut cut = rock_u + bank * (5.2 * f32::sin(c.w * 0.51) + 3.6 * grit);
         let mut valley =
             self.rock_level(cut) + bed + bank * grit * 2.7 + upper * bank * (5. + grit * 4.);
-        let uplift = (c.x - self.level(rock_u)).max(0.);
+        let delta = c.x - self.level(rock_u);
+        // Keep submerged shelves below the matching water surface, including
+        // lowered steps. Do not copy the dry bank's water attenuation into land.
+        let uplift = if self.geography.preset.revision >= 4 {
+            delta.max(0.) + delta.min(0.) * (1. - smoothstep(1., 3., c.y))
+        } else {
+            delta.max(0.)
+        };
         valley += uplift;
         let mut stone = self.rock_level(rock_u) + uplift;
         valley = f32::max(f32::min(c.x, stone) + f32::min(0., bed), valley);

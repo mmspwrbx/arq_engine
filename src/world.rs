@@ -361,6 +361,7 @@ pub struct CellDetail {
 
 /// The game supplies deterministic rules. Each worker owns a separate World and cache.
 pub trait Biome: Sized + 'static {
+    fn evergreen(_w: &World<Self>, _p: Vec3) -> f32 { 0. }
     const WARMING:f32=0.;
     fn geography(_seed:i32)->crate::geography::Preset {Default::default()}
     const NOISE: [f32; 4];
